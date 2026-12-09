@@ -1,0 +1,16 @@
+:root { --fg: #1d2330; --muted: #5b6475; --line: #d8dce3; --accent: #2457a6; --bg: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e9ef; --muted: #a3abba; --line: #3a4150; --accent: #8db4f2; --bg: #171a21; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+main { max-width: 720px; padding: 16px; }
+h1 { font-size: 1.35rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
+a { color: var(--accent); }
+label { display: block; margin: .6rem 0; }
+input { font: inherit; width: 100%; max-width: 28rem; box-sizing: border-box; }
+button { font: inherit; }
+.note { color: var(--muted); }
+.problem { color: #b3261e; }
+code { font-size: .9em; }
+ul { padding-left: 1.2rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: .35rem .5rem; border-bottom: 1px solid var(--line); }
