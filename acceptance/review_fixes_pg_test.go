@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -76,5 +77,52 @@ func TestMODTEL02LostAnswerNeverSendsTwice(t *testing.T) {
 	}
 	if len(k.fake.Sent()) != 2 {
 		t.Fatalf("%d texts accepted, want 2", len(k.fake.Sent()))
+	}
+}
+
+// MOD-TEL-01 (review P2, inbox ceiling): an inbox row that keeps failing is retried
+// until the ceiling, then marked failed with a logged reason that holds no key, and
+// deleted once it is older than retention_days.
+func TestMODTEL01InboxRowStopsAndIsCleanedUp(t *testing.T) {
+	k := installed(t, "")
+	k.stopWorker()
+	// A key Telnyx refuses: the inbound text can't learn its number id, so it fails.
+	badKey := "KEYREFUSED" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	k.Admin.Must(http.StatusOK, "PUT", "/api/v1/modules/"+textingtelnyx.ID+"/settings", map[string]string{"telnyx_api_key": badKey})
+	wh := k.fake.Received(profileID, averyNumber, firmNumber, "Hello from Avery Sample")
+	k.want(k.postSigned(wh), http.StatusOK)
+	k.process()
+	if k.moduleCount(`SELECT count(*) FROM webhook_inbox WHERE telnyx_event_id=$1 AND status='retrying' AND retry_count=1`, wh.EventID) != 1 {
+		t.Fatal("a failed row wasn't left to retry")
+	}
+	// Jump to the last try.
+	if _, err := k.ModuleDB(textingtelnyx.ID).Exec(`UPDATE webhook_inbox SET retry_count=1000000, next_attempt_at=now() - interval '1 minute' WHERE telnyx_event_id=$1`, wh.EventID); err != nil {
+		t.Fatal(err)
+	}
+	k.process()
+	if k.moduleCount(`SELECT count(*) FROM webhook_inbox WHERE telnyx_event_id=$1 AND status='failed' AND status_detail LIKE 'Stopped after %'`, wh.EventID) != 1 {
+		t.Fatal("the row wasn't marked failed at the ceiling")
+	}
+	logs := k.logs.String()
+	if !strings.Contains(logs, "stopped after 1000001 tries") || strings.Contains(logs, badKey) {
+		t.Fatalf("the stop wasn't logged, or the log holds the key:\n%s", logs)
+	}
+	// A failed row isn't tried again.
+	if _, err := k.ModuleDB(textingtelnyx.ID).Exec(`UPDATE webhook_inbox SET next_attempt_at=now() - interval '1 minute' WHERE telnyx_event_id=$1`, wh.EventID); err != nil {
+		t.Fatal(err)
+	}
+	k.process()
+	if k.moduleCount(`SELECT retry_count FROM webhook_inbox WHERE telnyx_event_id=$1`, wh.EventID) != 1000001 {
+		t.Fatal("a failed row was tried again")
+	}
+	// After retention_days (30) the failed row is deleted.
+	if _, err := k.ModuleDB(textingtelnyx.ID).Exec(`UPDATE webhook_inbox SET received_at = now() - interval '31 days' WHERE telnyx_event_id=$1`, wh.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.server.Cleanup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if k.moduleCount(`SELECT count(*) FROM webhook_inbox WHERE telnyx_event_id=$1`, wh.EventID) != 0 {
+		t.Fatal("a failed row outlived retention_days")
 	}
 }

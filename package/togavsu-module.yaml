@@ -71,6 +71,8 @@ help:
 
         Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. The copies are deleted after the number of days in **Days to keep webhooks and picture copies** (default 30).
 
+        If a webhook can't be passed on to the texting module, the module tries again at each pass, up to 5,760 tries (a day at the default interval). Then it stops, writes the reason in its log and deletes the webhook after the same number of days.
+
         If Telnyx refuses a text because the number isn't registered for business texting (10DLC), the texting module shows that in plain words. Nothing is sent again on its own. Finish the registration in Telnyx, then send the text again.
     - id: settings
       title: Telnyx settings

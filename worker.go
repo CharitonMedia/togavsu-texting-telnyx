@@ -123,8 +123,9 @@ func (s *Server) processNextInbox(ctx context.Context, settings map[string]strin
 	defer tx.Rollback()
 	var id, eventID, eventType string
 	var raw []byte
-	err = tx.QueryRowContext(ctx, `SELECT id,telnyx_event_id,event_type,payload FROM webhook_inbox
- WHERE status IN ('received','failed') AND next_attempt_at<=$1 ORDER BY received_at,id FOR UPDATE SKIP LOCKED LIMIT 1`, s.now()).Scan(&id, &eventID, &eventType, &raw)
+	var tries int
+	err = tx.QueryRowContext(ctx, `SELECT id,telnyx_event_id,event_type,payload,retry_count FROM webhook_inbox
+ WHERE status IN ('received','retrying') AND next_attempt_at<=$1 ORDER BY received_at,id FOR UPDATE SKIP LOCKED LIMIT 1`, s.now()).Scan(&id, &eventID, &eventType, &raw, &tries)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -137,8 +138,14 @@ func (s *Server) processNextInbox(ctx context.Context, settings map[string]strin
 	switch {
 	case errors.Is(workErr, errIgnored):
 		status = inboxIgnored
-	case workErr != nil:
+	case workErr != nil && tries+one >= inboxMaxAttempts:
+		// The error names no key or link: Telnyx and transport errors are reduced
+		// to their status, and core errors to their path and code.
 		status, processed, retries = inboxFailed, nil, one
+		detail = fmt.Sprintf("Stopped after %d tries. The module log has the last error.", tries+one)
+		s.c.Log.Printf("texting-telnyx: inbox %s %s stopped after %d tries: %v", eventType, eventID, tries+one, workErr)
+	case workErr != nil:
+		status, processed, retries = inboxRetrying, nil, one
 		detail = "Not finished; the module tries again at its next pass."
 		s.c.Log.Printf("texting-telnyx: inbox %s: %v", eventType, workErr)
 	}
@@ -274,8 +281,9 @@ func (s *Server) Cleanup(ctx context.Context) error {
 	return s.cleanup(ctx, settings)
 }
 
-// cleanup deletes inbox rows and picture copies older than retention_days. A
-// deleted picture keeps its row, so the media operation answers expired.
+// cleanup deletes inbox rows and picture copies older than retention_days, and
+// failed inbox rows too. A row still being retried stays until it finishes or fails.
+// A deleted picture keeps its row, so the media operation answers expired.
 func (s *Server) cleanup(ctx context.Context, settings map[string]string) error {
 	if s.c.DB == nil {
 		return nil
@@ -288,7 +296,7 @@ func (s *Server) cleanup(ctx context.Context, settings map[string]string) error 
 	if _, err := s.c.DB.ExecContext(ctx, `UPDATE staged_media SET bytes=NULL,source_url=NULL,state=$2 WHERE created_at<$1 AND state<>$2`, cutoff, mediaExpired); err != nil {
 		return err
 	}
-	if _, err := s.c.DB.ExecContext(ctx, `DELETE FROM webhook_inbox WHERE received_at<$1 AND status IN ('processed','ignored')`, cutoff); err != nil {
+	if _, err := s.c.DB.ExecContext(ctx, `DELETE FROM webhook_inbox WHERE received_at<$1 AND status IN ('processed','ignored','failed')`, cutoff); err != nil {
 		return err
 	}
 	_, err = s.c.DB.ExecContext(ctx, `DELETE FROM contract_request_ids WHERE created_at<$1`, s.now().Add(-time.Duration(contractRequestRetentionDays)*hoursPerDay))

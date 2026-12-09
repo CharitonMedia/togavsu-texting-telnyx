@@ -86,10 +86,15 @@ const (
 	mediaTooLarge = "too_large"
 )
 
-// Inbox states.
+// Inbox states. retrying is tried again at the next pass; failed has stopped.
 const (
 	inboxReceived  = "received"
+	inboxRetrying  = "retrying"
 	inboxFailed    = "failed"
 	inboxProcessed = "processed"
 	inboxIgnored   = "ignored"
 )
+
+// inboxMaxAttempts is how many times the worker tries one inbox row before it marks
+// the row failed: a day of tries at the default 15-second interval (4 a minute).
+var inboxMaxAttempts = four * sixty * (two*ten + four)
