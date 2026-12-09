@@ -2,13 +2,16 @@ package textingtelnyx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/CharitonMedia/togavsu-texting-telnyx/internal/faketelnyx"
+	"github.com/CharitonMedia/togavsu-texting-telnyx/internal/telnyx"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -129,5 +132,23 @@ func TestRefusedKeyAnswerHoldsNoKeyMODTEL04(t *testing.T) {
 	text := strings.ToLower(contractMessage(out))
 	if !strings.Contains(text, "refused the api key") || strings.Contains(text, strings.ToLower(key)) || strings.Contains(err.Error(), key) {
 		t.Fatalf("answer: %q (%v)", text, err)
+	}
+}
+
+// MOD-TEL-02 (review P2): a 10DLC refusal at send time answers invalid_input in
+// plain words, as docs/SPEC.md records, since sms.provider.v1 has no code of its own.
+func TestTenDLCRefusalCodeDocumentedMODTEL02(t *testing.T) {
+	srv := New(Config{})
+	out := srv.contractResult(nil, &telnyxAPIError{Status: http.StatusBadRequest, Errors: []telnyx.APIError{{Code: json.RawMessage(`"40010"`), Title: "Not 10DLC registered"}}})
+	e, _ := out["error"].(map[string]string)
+	if out["ok"] != false || e["code"] != "invalid_input" || !strings.Contains(e["message"], "10DLC business texting registration") {
+		t.Fatalf("10DLC refusal: %v", out)
+	}
+	spec, err := os.ReadFile("docs/SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spec), "**A 10DLC refusal at send time.**") || !strings.Contains(string(spec), "the send answers `invalid_input`") {
+		t.Fatal("docs/SPEC.md doesn't record the 10DLC refusal's code")
 	}
 }
