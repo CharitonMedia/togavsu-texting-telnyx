@@ -310,20 +310,12 @@ func (s *Server) mediaByteLimit(ctx context.Context, ct string) (int64, error) {
 	return (available / int64(base64OutputBlock)) * int64(base64InputBlock), nil
 }
 
-// mediaHostAllowed accepts only HTTPS links on the manifest's network hosts, or the
-// test origins that replace them.
+// mediaHostAllowed accepts only HTTPS links on port 443 of the manifest's network
+// hosts: api.telnyx.com and media.telnyx.com, where Telnyx serves inbound MMS
+// pictures. Every other host is refused, in tests too.
 func (s *Server) mediaHostAllowed(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Host == "" {
-		return false
-	}
-	if s.c.MediaOrigins != nil {
-		for _, base := range s.c.MediaOrigins {
-			b, e := url.Parse(base)
-			if e == nil && u.Scheme == b.Scheme && strings.EqualFold(u.Host, b.Host) {
-				return true
-			}
-		}
 		return false
 	}
 	if u.Scheme != "https" || (u.Port() != "" && u.Port() != "443") {
@@ -339,7 +331,8 @@ func (s *Server) mediaHostAllowed(raw string) bool {
 }
 
 // fetchMedia downloads one inbound file from Telnyx's expiring link. The link is
-// presigned, so no API key goes with it. Gone or refused links are expired.
+// presigned, so no API key or other credential goes with it. Gone or refused links
+// are expired.
 func (s *Server) fetchMedia(ctx context.Context, link string, limit int64) (string, []byte, string, error) {
 	if !s.mediaHostAllowed(link) {
 		return "", nil, mediaExpired, nil

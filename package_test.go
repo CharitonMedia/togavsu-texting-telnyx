@@ -53,7 +53,10 @@ func TestManifestShape(t *testing.T) {
 		m.Author != "Chariton Media" || m.License != "Same as Togavsu" || m.Price.Display() != "Included" {
 		t.Errorf("identity: %q %q %q %q %q %q", m.ID, m.Name, m.Version, m.Author, m.License, m.Price.Display())
 	}
-	if len(m.Network) != 1 || m.Network[0].Host != "api.telnyx.com" {
+	// PRD 10.3 names api.telnyx.com. media.telnyx.com is added because Telnyx serves
+	// inbound MMS pictures from it (review P1, MOD-TEL-03); both on 443 only.
+	if len(m.Network) != 2 || m.Network[0].Host != "api.telnyx.com" || m.Network[1].Host != "media.telnyx.com" ||
+		m.Network[0].Port != 443 || m.Network[1].Port != 443 {
 		t.Errorf("network: %+v", m.Network)
 	}
 	var scopes []string

@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -166,10 +165,12 @@ func newKit(t *testing.T) *kit {
 			Token:         m.Token,
 			WebhookSecret: m.WebhookSecret,
 			DB:            m.DB,
-			HTTP:          onlyHosts(fake.URL, m.CoreURL),
+			// The fake's client reaches the fake's API, media.telnyx.com mapped to
+			// the fake's media listener, and the core. The module's media allowlist
+			// is the shipped one.
+			HTTP:          fake.Client(m.CoreURL),
 			Log:           log.New(k.logs, "", 0),
 			TelnyxAPIBase: fake.URL,
-			MediaOrigins:  []string{fake.URL},
 		})
 		k.server = srv
 		ctx, cancel := context.WithCancel(context.Background())
@@ -254,31 +255,6 @@ tabs:
 `),
 	}
 }
-
-// onlyHosts refuses every host but the Telnyx fake and the core, so no test can
-// reach Telnyx.
-func onlyHosts(bases ...string) *http.Client {
-	var hosts []string
-	for _, b := range bases {
-		u, err := url.Parse(b)
-		if err != nil {
-			panic(err)
-		}
-		hosts = append(hosts, u.Host)
-	}
-	return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		for _, h := range hosts {
-			if r.URL != nil && faketelnyx.HostAllowed(h, r.URL.Host) {
-				return http.DefaultTransport.RoundTrip(r)
-			}
-		}
-		return nil, fmt.Errorf("acceptance: refuse host %q", r.URL.Host)
-	})}
-}
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func (k *kit) want(r coretest.Resp, code int) coretest.Resp {
 	k.t.Helper()

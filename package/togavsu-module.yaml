@@ -14,7 +14,10 @@ container:
 network:
   - host: api.telnyx.com
     port: 443
-    reason: List the messaging profile's numbers, send texts and fetch pictures clients text in.
+    reason: List the messaging profile's numbers and send texts.
+  - host: media.telnyx.com
+    port: 443
+    reason: Fetch pictures clients text in. Telnyx serves them from this host, and the API key never goes with them.
 permissions:
   - scope: contracts:provide
     reason: Provide sms.provider.v1 to the texting module.

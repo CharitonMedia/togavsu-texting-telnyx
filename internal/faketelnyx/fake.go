@@ -1,15 +1,26 @@
 // Package faketelnyx is a local stand-in for the Telnyx Messaging API v2, built from
 // Telnyx's published reference: the messaging profile's phone numbers, POST
 // /v2/messages, webhooks signed with Ed25519 over "timestamp|payload", and inbound
-// media links that expire. No test reaches api.telnyx.com; every call is answered here.
+// media links that expire. Inbound media is served on its own HTTPS listener as
+// https://media.telnyx.com/..., the host Telnyx's MMS reference uses, with a
+// certificate for that name made at start; the fake's client sends that one host to
+// the listener. No test reaches Telnyx; every call is answered here.
 package faketelnyx
 
 import (
+	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -63,7 +74,11 @@ type media struct {
 	Signature   string
 	Expired     bool
 	Fetches     int
+	Redirect    string
 }
+
+// MediaHost is where Telnyx serves inbound MMS pictures; the fake answers it.
+const MediaHost = "media.telnyx.com"
 
 // Server is a local Telnyx API. Its API key and webhook signing key are generated
 // at start; neither is ever a real credential.
@@ -72,9 +87,13 @@ type Server struct {
 
 	srv  *httptest.Server
 	host string
-	priv ed25519.PrivateKey
-	pub  ed25519.PublicKey
-	key  string
+
+	mediaSrv  *httptest.Server
+	mediaAddr string
+	mediaCAs  *x509.CertPool
+	priv      ed25519.PrivateKey
+	pub       ed25519.PublicKey
+	key       string
 
 	mu       sync.Mutex
 	requests []Request
@@ -101,7 +120,50 @@ func Start(t testing.TB) *Server {
 	}
 	s.host = u.Host
 	t.Cleanup(s.srv.Close)
+	cert, pool, err := mediaCertificate()
+	if err != nil {
+		t.Fatalf("faketelnyx: media certificate: %v", err)
+	}
+	s.mediaSrv = httptest.NewUnstartedServer(http.HandlerFunc(s.serveMediaHost))
+	s.mediaSrv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	s.mediaSrv.StartTLS()
+	s.mediaAddr = s.mediaSrv.Listener.Addr().String()
+	s.mediaCAs = pool
+	t.Cleanup(s.mediaSrv.Close)
 	return s
+}
+
+// mediaCertificate makes a self-signed certificate for media.telnyx.com, trusted
+// only by the fake's own client.
+func mediaCertificate() (tls.Certificate, *x509.CertPool, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(int64(one)),
+		Subject:      pkix.Name{CommonName: MediaHost},
+		DNSNames:     []string{MediaHost},
+		NotBefore:    now.Add(-hour),
+		NotAfter:     now.Add(certLife),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:         true,
+
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, pool, nil
 }
 
 // APIKey is the generated key the fake accepts as a bearer token.
@@ -159,7 +221,16 @@ func (s *Server) AddMedia(contentType string, body []byte) string {
 	sig := strings.ReplaceAll(uuid.NewString(), "-", "")
 	s.media[id] = &media{ContentType: contentType, Body: append([]byte(nil), body...), Signature: sig}
 	q := url.Values{"X-Amz-Expires": {"600"}, "X-Amz-Signature": {sig}}
-	return s.URL + "/media/" + id + "?" + q.Encode()
+	return "https://" + MediaHost + "/" + id + "/image?" + q.Encode()
+}
+
+// RedirectingMedia returns a media.telnyx.com link that answers 302 to target.
+func (s *Server) RedirectingMedia(target string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := uuid.NewString()
+	s.media[id] = &media{Redirect: target}
+	return "https://" + MediaHost + "/" + id + "/image"
 }
 
 // ExpireMedia makes every stored media link answer as expired from now on.
@@ -182,18 +253,49 @@ func (s *Server) MediaFetches() int {
 	return n
 }
 
-// Client returns an http.Client that refuses every host but this fake's listener.
-func (s *Server) Client() *http.Client {
-	return &http.Client{Transport: &hostGuard{allowed: s.host}}
+// Client returns an http.Client that reaches only this fake: its API listener, and
+// https://media.telnyx.com sent to its media listener. Each of extraBases (such as a
+// stand-in core) is let through as well. Every other host is refused, and no proxy
+// is used.
+func (s *Server) Client(extraBases ...string) *http.Client {
+	allowed := []string{s.host}
+	for _, b := range extraBases {
+		if u, err := url.Parse(b); err == nil && u.Host != "" {
+			allowed = append(allowed, u.Host)
+		}
+	}
+	dialer := &net.Dialer{}
+	mediaAddr := s.mediaAddr
+	base := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == MediaHost+":443" {
+				addr = mediaAddr
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		TLSClientConfig: &tls.Config{RootCAs: s.mediaCAs, MinVersion: tls.VersionTLS12},
+	}
+	return &http.Client{Transport: &hostGuard{allowed: allowed, base: base}}
 }
 
-type hostGuard struct{ allowed string }
+type hostGuard struct {
+	allowed []string
+	base    http.RoundTripper
+}
 
 func (g *hostGuard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL == nil || !HostAllowed(g.allowed, req.URL.Host) {
-		return nil, fmt.Errorf("faketelnyx: refuse host %q", hostOf(req))
+	if req.URL == nil {
+		return nil, fmt.Errorf("faketelnyx: refuse a request with no URL")
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	if req.URL.Scheme == "https" && strings.EqualFold(req.URL.Hostname(), MediaHost) && (req.URL.Port() == "" || req.URL.Port() == "443") {
+		return g.base.RoundTrip(req)
+	}
+	for _, a := range g.allowed {
+		if HostAllowed(a, req.URL.Host) {
+			return g.base.RoundTrip(req)
+		}
+	}
+	return nil, fmt.Errorf("faketelnyx: refuse host %q", hostOf(req))
 }
 
 func hostOf(req *http.Request) string {
@@ -225,8 +327,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body})
 	s.mu.Unlock()
 	switch {
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/media/"):
-		s.serveMedia(w, r)
 	case !s.authorized(r):
 		apiError(w, http.StatusUnauthorized, "10009", "Authentication failed", "The API key is missing or wrong.")
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v2/messaging_profiles/") && strings.HasSuffix(r.URL.Path, "/phone_numbers"):
@@ -360,10 +460,31 @@ func (s *Server) outbound(m Sent, status string, at *time.Time, cost, currency s
 	return out
 }
 
-func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/media/")
+// serveMediaHost answers https://media.telnyx.com/{id}/{name}. Requests are recorded
+// with the API's, so a test can check no API key went with a picture fetch.
+func (s *Server) serveMediaHost(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, int64(maxBody)))
+	_ = r.Body.Close()
+	s.mu.Lock()
+	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body})
+	s.mu.Unlock()
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	id, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	s.mu.Lock()
 	m := s.media[id]
+	redirect := ""
+	if m != nil {
+		redirect = m.Redirect
+	}
+	s.mu.Unlock()
+	if redirect != "" {
+		http.Redirect(w, r, redirect, http.StatusFound)
+		return
+	}
+	s.mu.Lock()
 	ok := m != nil && !m.Expired && r.URL.Query().Get("X-Amz-Signature") == m.Signature
 	if ok {
 		m.Fetches++

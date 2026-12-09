@@ -11,10 +11,12 @@
   the module can't write its own settings (`module_settings:write` is not in the manifest). The admin enters the
   API key, profile id and public key in the core's Admin, Modules, Telnyx texting, Settings form, which keeps
   the key sealed and shows it only as redacted. The setup tab is read-only and says where to change each value.
-- **Inbound media hosts.** PRD 10.3 lists one network host, api.telnyx.com. The module fetches inbound pictures
-  only from the manifest's network hosts and never sends the API key with them. If Telnyx serves a firm's
-  inbound media links from another host, those pictures are marked expired. Adding that host to the manifest
-  would need a PRD change, proposed in the PR body.
+- **Inbound media hosts.** Telnyx's MMS reference serves inbound pictures from media.telnyx.com. The manifest
+  lists two network hosts, api.telnyx.com (numbers and sends) and media.telnyx.com (inbound pictures), where
+  PRD 10.3 names only api.telnyx.com. The module fetches a picture only over HTTPS on port 443 from one of those
+  two hosts, never sends the API key with it, and refuses a redirect to any other host. A link on any other host
+  is marked expired. The tests use this allowlist as shipped: the Telnyx fake serves pictures as
+  https://media.telnyx.com/... and its client sends that one host to the fake.
 - **Ed25519 webhook check.** The kit has `VerifyProviderHMAC` for HMAC providers and nothing for Ed25519. The
   module checks Telnyx's signature with Go's standard crypto/ed25519 in internal/telnyx. A kit helper would let
   other Ed25519 providers share it; nothing is held back for it.

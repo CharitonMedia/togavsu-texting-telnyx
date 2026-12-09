@@ -194,6 +194,11 @@ func TestMODTEL03PictureFetchedOnArrival(t *testing.T) {
 	k := installed(t, "")
 	picture := bytes.Repeat([]byte("synthetic jpeg "), 20)
 	link := k.fake.AddMedia("image/jpeg", picture)
+	// Review P1: the picture comes from media.telnyx.com, as Telnyx serves it, and the
+	// module fetches it with the allowlist as shipped.
+	if !strings.HasPrefix(link, "https://media.telnyx.com/") {
+		t.Fatalf("the fake's picture link isn't on media.telnyx.com: %s", link)
+	}
 	wh := k.fake.Received(profileID, averyNumber, firmNumber, "Here's the notice", link)
 	k.want(k.postSigned(wh), http.StatusOK)
 	for k.moduleCount(`SELECT count(*) FROM staged_media WHERE state='held'`) != 1 {

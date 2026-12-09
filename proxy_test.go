@@ -39,8 +39,9 @@ func TestOutboundHTTPSProxy(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(connects) != 1 || connects["api.telnyx.com:443"] != 3 {
-		t.Errorf("proxy destinations = %v, want api.telnyx.com:443 three times", connects)
+	// MOD-TEL-03 (review P1): pictures go to media.telnyx.com, the manifest's second host.
+	if len(connects) != 2 || connects["api.telnyx.com:443"] != 3 || connects["media.telnyx.com:443"] != 1 {
+		t.Errorf("proxy destinations = %v, want api.telnyx.com:443 three times and media.telnyx.com:443 once", connects)
 	}
 }
 
@@ -56,5 +57,8 @@ func exerciseOutboundProxy(t *testing.T) {
 	}
 	if _, _, _, err := s.fetchMedia(ctx, "https://api.telnyx.com/v2/media/synthetic", 1024); err == nil {
 		t.Fatal("a media fetch passed the refusing proxy")
+	}
+	if _, _, _, err := s.fetchMedia(ctx, "https://media.telnyx.com/synthetic/image.jpg", 1024); err == nil {
+		t.Fatal("a media.telnyx.com fetch passed the refusing proxy")
 	}
 }

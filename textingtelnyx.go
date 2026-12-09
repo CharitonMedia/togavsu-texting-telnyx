@@ -65,9 +65,6 @@ type Config struct {
 
 	// TelnyxAPIBase is the Telnyx API root (without /v2). Empty uses Telnyx's host.
 	TelnyxAPIBase string
-	// MediaOrigins replaces the manifest's network hosts as the places inbound
-	// media may be fetched from, in tests. Each entry is an exact origin.
-	MediaOrigins []string
 
 	// ContractCallMaxBytes overrides the core runtime limit reader for isolated tests.
 	// By default it reads modules.contract_call_max_bytes using this module's bearer.

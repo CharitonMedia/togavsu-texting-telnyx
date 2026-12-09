@@ -19,40 +19,52 @@ func limit(n int64) func(context.Context) (int64, error) {
 	return func(context.Context) (int64, error) { return n, nil }
 }
 
-func TestMediaHostAllowlist(t *testing.T) {
+// MOD-TEL-03 (review P1): the shipped allowlist is the manifest's two hosts, HTTPS
+// on 443 only. media.telnyx.com, where Telnyx serves inbound MMS pictures, is on it.
+func TestMediaHostAllowlistMODTEL03(t *testing.T) {
 	srv := New(Config{})
 	for _, tc := range []struct {
 		link    string
 		allowed bool
 	}{
+		{"https://media.telnyx.com/abc123/image.jpg", true}, {"https://MEDIA.TELNYX.COM/abc123/image.jpg", true},
+		{"https://media.telnyx.com:443/abc123/image.jpg", true},
 		{"https://api.telnyx.com/v2/media/abc", true}, {"https://API.TELNYX.COM/v2/media/abc", true},
 		{"https://api.telnyx.com:443/v2/media/abc", true},
+		{"http://media.telnyx.com/abc123/image.jpg", false}, {"https://media.telnyx.com:8443/x", false},
+		{"https://media.telnyx.com.evil.example/x", false}, {"https://evilmedia.telnyx.com/x", false},
+		{"https://user:pass@media.telnyx.com/x", false},
 		{"http://api.telnyx.com/v2/media/abc", false}, {"https://api.telnyx.com.evil.example/x", false},
 		{"https://evilapi.telnyx.com/x", false}, {"https://api.telnyx.com:8443/x", false},
-		{"https://user:pass@api.telnyx.com/x", false}, {"file:///x", false}, {"", false},
+		{"https://user:pass@api.telnyx.com/x", false}, {"https://telnyx.com/x", false},
+		{"https://media.example/x", false}, {"http://127.0.0.1:12345/media/1", false},
+		{"file:///x", false}, {"", false},
 	} {
 		if got := srv.mediaHostAllowed(tc.link); got != tc.allowed {
 			t.Errorf("%q allowed=%t", tc.link, got)
 		}
 	}
-	fake := New(Config{MediaOrigins: []string{"http://127.0.0.1:12345"}})
-	if !fake.mediaHostAllowed("http://127.0.0.1:12345/media/1") || fake.mediaHostAllowed("https://api.telnyx.com/x") || fake.mediaHostAllowed("http://127.0.0.1:12346/media/1") {
-		t.Fatal("test origins did not replace the manifest hosts")
-	}
 }
 
-// Inbound media links are presigned: the API key never goes with them, a redirect
-// off the allowed hosts is refused, and an expired link is marked expired.
+// MOD-TEL-03 (review P1): an inbound picture on https://media.telnyx.com is fetched
+// with the allowlist as shipped. The link is presigned: the API key never goes with
+// it, and an expired link is marked expired.
 func TestFetchMediaMODTEL03(t *testing.T) {
 	fake := faketelnyx.Start(t)
-	srv := New(Config{HTTP: fake.Client(), MediaOrigins: []string{fake.URL}})
+	srv := New(Config{HTTP: fake.Client()})
 	link := fake.AddMedia("image/jpeg", []byte("synthetic picture"))
+	if !strings.HasPrefix(link, "https://media.telnyx.com/") {
+		t.Fatalf("the fake's media link isn't on media.telnyx.com: %s", link)
+	}
 	ct, body, state, err := srv.fetchMedia(context.Background(), link, 1024)
 	if err != nil || state != mediaHeld || ct != "image/jpeg" || string(body) != "synthetic picture" {
 		t.Fatalf("fetch: %q %q %q %v", ct, body, state, err)
 	}
+	if len(fake.Requests()) == 0 {
+		t.Fatal("the fake recorded no media request")
+	}
 	for _, r := range fake.Requests() {
-		if r.Header.Get("Authorization") != "" {
+		if r.Header.Get("Authorization") != "" || strings.Contains(strings.Join(r.Header.Values("Authorization"), ""), fake.APIKey()) {
 			t.Fatal("a media fetch sent an Authorization header")
 		}
 	}
@@ -68,14 +80,16 @@ func TestFetchMediaMODTEL03(t *testing.T) {
 	}
 }
 
+// A media.telnyx.com link that redirects to another host is refused by the module,
+// even when the transport could reach that host.
 func TestFetchMediaRefusesCrossHostRedirect(t *testing.T) {
 	escaped := false
 	evil := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { escaped = true }))
 	defer evil.Close()
-	trusted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, evil.URL, http.StatusFound) }))
-	defer trusted.Close()
-	srv := New(Config{MediaOrigins: []string{trusted.URL}})
-	if _, _, _, err := srv.fetchMedia(context.Background(), trusted.URL+"/media/1", 1024); err == nil || escaped {
+	fake := faketelnyx.Start(t)
+	srv := New(Config{HTTP: fake.Client(evil.URL)})
+	link := fake.RedirectingMedia(evil.URL + "/stolen")
+	if _, _, _, err := srv.fetchMedia(context.Background(), link, 1024); err == nil || escaped {
 		t.Fatal("a cross-host redirect was followed")
 	}
 }

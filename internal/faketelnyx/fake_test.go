@@ -112,6 +112,12 @@ func TestFakeMediaExpires(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(b) != "synthetic picture" || resp.Header.Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("fresh link: %d %q", resp.StatusCode, b)
 	}
+	if !strings.HasPrefix(link, "https://"+MediaHost+"/") {
+		t.Fatalf("media link not on %s: %s", MediaHost, link)
+	}
+	if _, err := c.Get("https://example.com/"); err == nil {
+		t.Fatal("the fake's client reached another host")
+	}
 	if resp, _ := c.Get(strings.Split(link, "?")[0] + "?X-Amz-Signature=wrong"); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("wrong signature: %d", resp.StatusCode)
 	}
