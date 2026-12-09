@@ -126,3 +126,42 @@ func TestMODTEL01InboxRowStopsAndIsCleanedUp(t *testing.T) {
 		t.Fatal("a failed row outlived retention_days")
 	}
 }
+
+// numberListings counts the fake's GET of the messaging profile's phone numbers.
+func (k *kit) numberListings() int {
+	n := 0
+	for _, r := range k.fake.Requests() {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/phone_numbers") {
+			n++
+		}
+	}
+	return n
+}
+
+// MOD-TEL-02 (review P2, number lookups): send finds the from number in the
+// profile_numbers cache and lists the profile's numbers only when the cache misses.
+func TestMODTEL02SendUsesNumberCache(t *testing.T) {
+	k := installed(t, "")
+	k.stopWorker()
+	input := map[string]any{"provider_number_id": firmNumID, "to_e164": averyNumber, "body": "Your hearing in Testcounty is set. Jordan Testwell"}
+	if first, _ := k.call("send", "", input); !first.OK || k.numberListings() != 1 {
+		t.Fatalf("a cold cache: %+v, %d listings", first, k.numberListings())
+	}
+	for i := 0; i < 3; i++ {
+		if again, _ := k.call("send", "", input); !again.OK {
+			t.Fatalf("send %d: %+v", i, again)
+		}
+	}
+	if k.numberListings() != 1 || len(k.fake.Sent()) != 4 {
+		t.Fatalf("%d listings for 4 sends, %d texts", k.numberListings(), len(k.fake.Sent()))
+	}
+	for _, m := range k.fake.Sent() {
+		if m.From != firmNumber {
+			t.Fatalf("sent from %s", m.From)
+		}
+	}
+	// A number the cache doesn't have is looked up, and still refused when it isn't on the profile.
+	if off, _ := k.call("send", "", map[string]any{"provider_number_id": "num-not-ours", "to_e164": averyNumber, "body": "x"}); off.OK || off.Error.Code != "invalid_input" || k.numberListings() != 2 {
+		t.Fatalf("a number off the profile: %+v, %d listings", off, k.numberListings())
+	}
+}

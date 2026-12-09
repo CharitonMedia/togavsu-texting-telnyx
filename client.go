@@ -241,6 +241,28 @@ func (s *Server) cachedNumberID(ctx context.Context, e164 string) string {
 	return id
 }
 
+// fromNumber finds the E.164 number for a Telnyx number id: from the
+// profile_numbers cache first, and from Telnyx only when the cache doesn't have it.
+// "" means the number isn't on the messaging profile.
+func (s *Server) fromNumber(ctx context.Context, numberID string) (string, error) {
+	if s.c.DB != nil {
+		var e164 string
+		if err := s.c.DB.QueryRowContext(ctx, `SELECT e164 FROM profile_numbers WHERE provider_number_id=$1`, numberID).Scan(&e164); err == nil && e164 != "" {
+			return e164, nil
+		}
+	}
+	numbers, err := s.ListNumbers(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, n := range numbers {
+		if n.ProviderNumberID == numberID {
+			return n.E164, nil
+		}
+	}
+	return "", nil
+}
+
 // SendResult is what POST /v2/messages answered.
 type SendResult struct {
 	MessageID string
@@ -254,15 +276,9 @@ func (s *Server) SendMessage(ctx context.Context, numberID, to, text string, med
 	if err != nil {
 		return SendResult{}, err
 	}
-	numbers, err := s.ListNumbers(ctx)
+	from, err := s.fromNumber(ctx, numberID)
 	if err != nil {
 		return SendResult{}, err
-	}
-	from := ""
-	for _, n := range numbers {
-		if n.ProviderNumberID == numberID {
-			from = n.E164
-		}
 	}
 	if from == "" {
 		return SendResult{}, errInput("That number isn't on the Telnyx messaging profile. Pick a number from the numbers list.")
