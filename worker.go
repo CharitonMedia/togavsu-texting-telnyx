@@ -125,15 +125,16 @@ func (s *Server) processNextInbox(ctx context.Context, settings map[string]strin
 	var id, eventID, eventType string
 	var raw []byte
 	var tries int
-	err = tx.QueryRowContext(ctx, `SELECT id,telnyx_event_id,event_type,payload,retry_count FROM webhook_inbox
- WHERE status IN ('received','retrying') AND next_attempt_at<=$1 ORDER BY received_at,id FOR UPDATE SKIP LOCKED LIMIT 1`, s.now()).Scan(&id, &eventID, &eventType, &raw, &tries)
+	var receivedAt time.Time
+	err = tx.QueryRowContext(ctx, `SELECT id,telnyx_event_id,event_type,payload,retry_count,received_at FROM webhook_inbox
+ WHERE status IN ('received','retrying') AND next_attempt_at<=$1 ORDER BY received_at,id FOR UPDATE SKIP LOCKED LIMIT 1`, s.now()).Scan(&id, &eventID, &eventType, &raw, &tries, &receivedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	status, detail, workErr := inboxProcessed, "", s.work(ctx, tx, id, eventID, eventType, raw)
+	status, detail, workErr := inboxProcessed, "", s.work(ctx, tx, id, eventID, eventType, raw, receivedAt)
 	var processed any = s.now()
 	retries := zero
 	switch {
@@ -154,12 +155,18 @@ func (s *Server) processNextInbox(ctx context.Context, settings map[string]strin
 		id, status, detail, processed, retries, s.now().Add(interval)); err != nil {
 		return false, err
 	}
+	if status != inboxRetrying {
+		// The carrier record has gone out in the event, or never will: it isn't kept.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM carrier_records WHERE inbox_id=$1`, id); err != nil {
+			return false, err
+		}
+	}
 	return true, tx.Commit()
 }
 
 var errIgnored = errors.New("not a texting event")
 
-func (s *Server) work(ctx context.Context, tx *sql.Tx, id, eventID, eventType string, raw []byte) error {
+func (s *Server) work(ctx context.Context, tx *sql.Tx, id, eventID, eventType string, raw []byte, hookAt time.Time) error {
 	var env telnyx.Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return errIgnored
@@ -168,6 +175,12 @@ func (s *Server) work(ctx context.Context, tx *sql.Tx, id, eventID, eventType st
 	if err != nil {
 		return errIgnored
 	}
+	record, err := carrierRecordOf(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	// The webhook's receive time, for a time Telnyx doesn't give.
+	hookTime := hookAt.UTC().Format(time.RFC3339Nano)
 	contractEventID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("telnyx-event:"+eventID)).String()
 	switch eventType {
 	case telnyx.EventReceived:
@@ -184,6 +197,9 @@ func (s *Server) work(ctx context.Context, tx *sql.Tx, id, eventID, eventType st
 		if receivedAt == "" {
 			receivedAt = env.Data.OccurredAt
 		}
+		if receivedAt == "" {
+			receivedAt = hookTime
+		}
 		return s.pushContractEvent(ctx, eventReceived, map[string]any{
 			"provider":            ID,
 			"provider_message_id": msg.ID,
@@ -193,12 +209,33 @@ func (s *Server) work(ctx context.Context, tx *sql.Tx, id, eventID, eventType st
 			"body":                msg.Text,
 			"media_refs":          refs,
 			"received_at":         receivedAt,
+			"carrier_record":      record,
 		}, contractEventID)
 	case telnyx.EventSent, telnyx.EventFinalized:
-		return s.pushContractEvent(ctx, eventStatus, statusData(msg), contractEventID)
+		data := statusData(msg)
+		data["status_at"] = telnyx.StatusTime(eventType, env.Data.OccurredAt, msg)
+		if data["status_at"] == "" {
+			data["status_at"] = hookTime
+		}
+		data["carrier_record"] = record
+		return s.pushContractEvent(ctx, eventStatus, data, contractEventID)
 	default:
 		return errIgnored
 	}
+}
+
+// carrierRecordOf is the inbox row's carrier record as stored, or nil (JSON null)
+// when it has none.
+func carrierRecordOf(ctx context.Context, tx *sql.Tx, inboxID string) (json.RawMessage, error) {
+	var record []byte
+	err := tx.QueryRowContext(ctx, `SELECT record FROM carrier_records WHERE inbox_id=$1`, inboxID).Scan(&record)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(record), nil
 }
 
 // statusData is message.status for a Telnyx message.sent or message.finalized. A

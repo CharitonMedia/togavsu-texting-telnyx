@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CharitonMedia/togavsu-texting-telnyx/internal/telnyx"
 )
@@ -72,19 +73,33 @@ func (e *telnyxAPIError) first() telnyx.APIError {
 	return first
 }
 
+// telnyxAnswer is a Telnyx API answer as received: its headers, exact body bytes
+// and the time it came back.
+type telnyxAnswer struct {
+	Header http.Header
+	Raw    []byte
+	At     time.Time
+}
+
 // telnyxJSON calls the Telnyx API once. Togavsu never sends a text again on its own.
 func (s *Server) telnyxJSON(ctx context.Context, key, method, apiPath string, body, out any) error {
+	_, err := s.telnyxCall(ctx, key, method, apiPath, body, out)
+	return err
+}
+
+// telnyxCall is telnyxJSON that also returns a successful answer as received.
+func (s *Server) telnyxCall(ctx context.Context, key, method, apiPath string, body, out any) (telnyxAnswer, error) {
 	var rd io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return telnyxAnswer{}, err
 		}
 		rd = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.c.TelnyxAPIBase, "/")+apiPath, rd)
 	if err != nil {
-		return err
+		return telnyxAnswer{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
@@ -93,27 +108,28 @@ func (s *Server) telnyxJSON(ctx context.Context, key, method, apiPath string, bo
 	}
 	resp, err := s.c.HTTP.Do(req)
 	if err != nil {
-		return &unreachableError{mayHaveArrived: !neverConnected(err)}
+		return telnyxAnswer{}, &unreachableError{mayHaveArrived: !neverConnected(err)}
 	}
 	defer resp.Body.Close()
 	raw, err := readBounded(resp.Body, int64(maxBodyBytes))
 	if err != nil {
-		return &unreachableError{mayHaveArrived: true}
+		return telnyxAnswer{}, &unreachableError{mayHaveArrived: true}
 	}
+	answer := telnyxAnswer{Header: resp.Header, Raw: raw, At: s.now()}
 	if resp.StatusCode < httpOK || resp.StatusCode >= httpMultiple {
 		var problem struct {
 			Errors []telnyx.APIError `json:"errors"`
 		}
 		_ = json.Unmarshal(raw, &problem)
-		return &telnyxAPIError{Status: resp.StatusCode, Errors: problem.Errors}
+		return telnyxAnswer{}, &telnyxAPIError{Status: resp.StatusCode, Errors: problem.Errors}
 	}
 	if out == nil {
-		return nil
+		return answer, nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return errors.New("Telnyx sent an answer the module can't read")
+		return telnyxAnswer{}, errors.New("Telnyx sent an answer the module can't read")
 	}
-	return nil
+	return answer, nil
 }
 
 // errTelnyxUnreachable hides the transport error, which can name the request URL.
@@ -263,10 +279,12 @@ func (s *Server) fromNumber(ctx context.Context, numberID string) (string, error
 	return "", nil
 }
 
-// SendResult is what POST /v2/messages answered.
+// SendResult is what POST /v2/messages answered. Record is Telnyx's answer as
+// received, or nil.
 type SendResult struct {
 	MessageID string
 	Status    string
+	Record    *carrierRecord
 }
 
 // SendMessage posts one message on the messaging profile from the number with id
@@ -290,7 +308,8 @@ func (s *Server) SendMessage(ctx context.Context, numberID, to, text string, med
 	var resp struct {
 		Data telnyx.Message `json:"data"`
 	}
-	if err := s.telnyxJSON(ctx, c.APIKey, http.MethodPost, "/v2/messages", body, &resp); err != nil {
+	answer, err := s.telnyxCall(ctx, c.APIKey, http.MethodPost, "/v2/messages", body, &resp)
+	if err != nil {
 		var te *telnyxAPIError
 		var ue *unreachableError
 		switch {
@@ -307,7 +326,19 @@ func (s *Server) SendMessage(ctx context.Context, numberID, to, text string, med
 		s.c.Log.Printf("texting-telnyx: send outcome unknown: Telnyx answered without a message id")
 		return SendResult{}, errSendOutcomeUnknown
 	}
-	return SendResult{MessageID: resp.Data.ID, Status: telnyx.Status(resp.Data.FirstTo().Status)}, nil
+	return SendResult{MessageID: resp.Data.ID, Status: telnyx.Status(resp.Data.FirstTo().Status), Record: s.sendRecord(answer, len(media) > zero)}, nil
+}
+
+// sendRecord is the carrier record of Telnyx's answer to a send. Telnyx repeats a
+// text's media urls in its answer, and those are the core's file share links, which
+// no response may repeat: a text with media gets none, and the log says so without
+// the body.
+func (s *Server) sendRecord(answer telnyxAnswer, hadMedia bool) *carrierRecord {
+	if hadMedia || telnyx.RepeatsLinks(answer.Raw) {
+		s.c.Log.Printf("texting-telnyx: carrier record left out: Telnyx's answer to the send repeats a file share link")
+		return nil
+	}
+	return s.newCarrierRecord(sourceAPIResponse, "send answer", answer.At, answer.Header, apiResponseRecordHeaders, answer.Raw, false)
 }
 
 // readBounded always checks the extra byte; overflow never returns partial data.

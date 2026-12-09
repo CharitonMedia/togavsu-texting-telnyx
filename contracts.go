@@ -173,7 +173,7 @@ func (s *Server) contractSend(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"provider_message_id": sent.MessageID, "status": sent.Status}, nil
+		return map[string]any{"provider_message_id": sent.MessageID, "status": sent.Status, "carrier_record": sent.Record}, nil
 	}))
 }
 

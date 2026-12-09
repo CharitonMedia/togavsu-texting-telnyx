@@ -70,6 +70,8 @@ type Message struct {
 	Text               string     `json:"text"`
 	Media              []Media    `json:"media"`
 	ReceivedAt         string     `json:"received_at"`
+	SentAt             string     `json:"sent_at"`
+	CompletedAt        string     `json:"completed_at"`
 	Cost               *Cost      `json:"cost"`
 	Errors             []APIError `json:"errors"`
 }
@@ -262,4 +264,52 @@ func StripMediaURLs(raw []byte) ([]byte, []string, error) {
 		return nil, nil, err
 	}
 	return out, links, nil
+}
+
+// StatusTime is Telnyx's own time for the status a message.sent or
+// message.finalized webhook reports, as Telnyx gave it: sent_at for message.sent,
+// completed_at for message.finalized, then the other of the two, then the event's
+// occurred_at. It is "" when the webhook gives none.
+func StatusTime(eventType, occurredAt string, m Message) string {
+	first, second := m.CompletedAt, m.SentAt
+	if eventType == EventSent {
+		first, second = m.SentAt, m.CompletedAt
+	}
+	for _, at := range []string{first, second, occurredAt} {
+		if at = strings.TrimSpace(at); at != "" {
+			return at
+		}
+	}
+	return ""
+}
+
+// RepeatsLinks reports whether a message.sent or message.finalized webhook, or
+// Telnyx's answer to a send, carries a media url or a web address in an error's
+// words. On outbound messages those are the core's file share links, which no
+// event, response or table may repeat, so such bytes can't go out whole.
+func RepeatsLinks(raw []byte) bool {
+	var body struct {
+		Data struct {
+			Payload *Message `json:"payload"`
+			Message
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return true
+	}
+	msg := body.Data.Message
+	if body.Data.Payload != nil {
+		msg = *body.Data.Payload
+	}
+	for _, m := range msg.Media {
+		if strings.TrimSpace(m.URL) != "" {
+			return true
+		}
+	}
+	for _, e := range msg.Errors {
+		if urlPattern.MatchString(e.Title) || urlPattern.MatchString(e.Detail) {
+			return true
+		}
+	}
+	return false
 }

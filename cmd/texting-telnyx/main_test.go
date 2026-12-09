@@ -36,7 +36,7 @@ func TestBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.ModuleID != textingtelnyx.ID || v.Version != textingtelnyx.Version || len(ms) != 1 {
+	if v.ModuleID != textingtelnyx.ID || v.Version != textingtelnyx.Version || len(ms) != 2 {
 		t.Fatalf("verified %s %s with %d migrations", v.ModuleID, v.Version, len(ms))
 	}
 	pkg, err := modulekit.ReadPackage(v.Package)

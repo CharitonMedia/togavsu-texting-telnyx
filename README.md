@@ -23,6 +23,20 @@ Sending posts one message to Telnyx with the messaging profile id and the core's
 never repeated on its own: a repeated request id answers the first result, and a 10DLC refusal comes back in
 plain words.
 
+## Carrier records
+
+Every text keeps Telnyx's own transmission data, so the firm can show where a text came from and when.
+message.received and message.status carry a `carrier_record`: the exact bytes of Telnyx's webhook, its
+`telnyx-signature-ed25519` and `telnyx-timestamp` headers, content-type, date and request id, the time the
+module received it, and `signature_verified` true because the module checked the signature on those bytes. A
+send's result carries Telnyx's answer the same way, marked `api_response`. No other header is kept, so an
+authorization header or cookie never goes out. message.status also carries `status_at`, Telnyx's time for that
+status, or the time the webhook arrived when Telnyx gives none.
+
+The record is null in two cases, and the module log says why without the body: the body is over 256 KiB, or
+Telnyx repeats the core's file share link (its answer to a text with a picture, and that text's status
+webhooks), which no event or answer may carry. A record waits in the module only until its event goes out.
+
 ## Settings
 
 An admin enters these in Admin, Modules, Telnyx texting, Settings. The setup tab shows them and the inbound
