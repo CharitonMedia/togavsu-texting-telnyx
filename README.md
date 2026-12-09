@@ -1,3 +1,40 @@
 # Telnyx texting
 
-A Togavsu marketplace module. See docs/SPEC.md once the first build lands.
+A Togavsu marketplace module (`texting-telnyx`) that carries the texting module's texts through Telnyx. It
+provides the sms.provider.v1 contract: the messaging profile's numbers, sending a text with pictures, and the
+pictures clients send in. Inbound texts and delivery reports reach the texting module as message.received and
+message.status events, with Telnyx's reported cost.
+
+- docs/SPEC.md is what the module must do (PRD batch 3, section 10).
+- docs/contracts/ holds the contract it provides.
+- AGENTS.md is how to build it.
+- CONTRIBUTOR-GAPS.md lists what the core doesn't offer yet.
+
+## How it works
+
+Telnyx posts webhooks to the firm's Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The core
+passes each one to the module, which checks its Ed25519 signature with the webhook public key from the Telnyx
+portal and refuses it when the signature is wrong or the timestamp is more than 5 minutes off. A webhook that
+passes is stored in the module's inbox before Telnyx gets its answer. The worker works the inbox every 15
+seconds, and at once when a webhook comes in, so the pictures a client sends are copied before Telnyx's links
+expire. The copies are kept for 30 days.
+
+Sending posts one message to Telnyx with the messaging profile id and the core's file share links. A send is
+never repeated on its own: a repeated request id answers the first result, and a 10DLC refusal comes back in
+plain words.
+
+## Settings
+
+An admin enters these in Admin, Modules, Telnyx texting, Settings. The setup tab shows them and the inbound
+webhook path.
+
+- Telnyx API key (kept sealed in the core)
+- Messaging profile id
+- Telnyx webhook public key
+- How often to work the inbox, in seconds (default 15)
+- Days to keep webhooks and picture copies (default 30)
+
+## Running the tests
+
+The acceptance suite needs Postgres: set `TOGAVSU_TEST_DATABASE_URL` to a superuser URL, then run
+`go test -race -p 1 ./...`. No test reaches Telnyx.

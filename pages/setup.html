@@ -1,0 +1,65 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}}</title>
+<link rel="stylesheet" href="{{prefix}}/static/style.css">
+</head>
+<body>
+<main>
+{{end}}
+
+{{define "foot"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "error"}}{{template "head" "Telnyx texting"}}
+{{if eq .Status 404}}<h1>Not found</h1>
+<p>This page isn't available to you.</p>
+{{else}}<h1>That didn't work</h1>
+<p class="problem">{{index .Body "message"}}</p>
+{{end}}
+{{if .Context}}<p><a href="{{link .Context "/setup"}}">Back to Telnyx setup</a></p>{{end}}
+{{template "foot"}}{{end}}
+
+{{define "setup"}}{{template "head" .Title}}
+<h1>{{.Title}}</h1>
+<p><a href="{{link .Context "/numbers"}}">See the messaging profile's numbers</a></p>
+{{if .Data.Problem}}<p class="problem">{{.Data.Problem}}</p>{{end}}
+
+<section>
+<h2>Inbound webhook</h2>
+<p class="note">{{.Data.WebhookHelp}}</p>
+<p><code>{{.Data.WebhookPath}}</code></p>
+<p class="note">For example, if people open Togavsu at https://togavsu.example.com, the webhook URL is https://togavsu.example.com{{.Data.WebhookPath}}.</p>
+</section>
+
+<section>
+<h2>Settings</h2>
+<p class="note">{{.Data.WhereToEdit}}</p>
+<table>
+<thead><tr><th>Setting</th><th>Now</th><th>What it's for</th></tr></thead>
+<tbody>
+{{range .Data.Settings}}<tr>
+<td>{{.Label}}</td>
+<td>{{if .Value}}{{.Value}}{{else if .Saved}}Saved{{else}}Not set{{end}}</td>
+<td>{{.Help}}{{if .Default}} Default {{.Default}}.{{end}}</td>
+</tr>
+{{end}}</tbody>
+</table>
+</section>
+{{template "foot"}}{{end}}
+
+{{define "numbers"}}{{template "head" .Title}}
+<h1>{{.Title}}</h1>
+<p><a href="{{link .Context "/setup"}}">Back to Telnyx setup</a></p>
+{{if .Data.Problem}}<p class="problem">{{.Data.Problem}}</p>
+{{else if not .Data.Numbers}}<p>The messaging profile has no numbers yet. Add your texting numbers to it in Telnyx.</p>
+{{else}}<p>These numbers are on the messaging profile. The texting module can send from any of them.</p>
+<ul>
+{{range .Data.Numbers}}<li>{{.Label}}</li>
+{{end}}</ul>
+{{end}}
+{{template "foot"}}{{end}}

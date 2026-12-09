@@ -1,0 +1,121 @@
+# Telnyx texting: carries the texting module's texts through Telnyx (docs/SPEC.md section 10).
+id: texting-telnyx
+name: Telnyx texting
+version: "1.0.0"
+author: Chariton Media
+homepage: https://github.com/CharitonMedia/togavsu-texting-telnyx
+license: Same as Togavsu
+price: Included
+container:
+  image: ghcr.io/charitonmedia/togavsu-texting-telnyx
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  port: 8080
+  events: /events
+network:
+  - host: api.telnyx.com
+    port: 443
+    reason: List the messaging profile's numbers and send texts.
+  - host: media.telnyx.com
+    port: 443
+    reason: Fetch pictures clients text in. Telnyx serves them from this host, and the API key never goes with them.
+permissions:
+  - scope: contracts:provide
+    reason: Provide sms.provider.v1 to the texting module.
+  - scope: files:read
+    reason: Read core files the texting module shares when it sends a picture or file.
+  - scope: settings:read
+    reason: Read the Telnyx API key, messaging profile id, webhook public key and the core's contract size limit.
+inbound_webhooks:
+  - id: telnyx
+    path: /hooks/telnyx
+provides:
+  - contract: sms.provider.v1
+    many: true
+    operations:
+      - name: numbers
+        path: /contracts/sms/numbers
+      - name: send
+        path: /contracts/sms/send
+      - name: media
+        path: /contracts/sms/media
+tabs:
+  - id: setup
+    title: Telnyx setup
+    placement: home
+    path: /setup
+sidebar:
+  - id: telnyx-setup
+    title: Telnyx texting
+    path: /setup
+    section: communications
+    icon: message
+    order: 330
+help:
+  heading: Telnyx texting
+  pages:
+    - id: overview
+      title: Telnyx texting
+      keywords: [telnyx, texting, sms, mms, text message, 10dlc, webhook]
+      covers: [/modules/texting-telnyx/tabs/setup]
+      body: |
+        Sends and receives the texting module's texts through Telnyx. The texting module picks which installed provider sends; texts that clients send to a Telnyx number always come in.
+
+        **Where it is:** sidebar, Communications, **Telnyx texting**. Only admins can open it.
+
+        **Setting it up:**
+
+        1. In Telnyx, make an API key and a messaging profile, and put your texting numbers on that profile.
+        2. In Togavsu, open Admin, Modules, Telnyx texting, Settings. Enter the API key, the messaging profile id and the webhook public key from the Telnyx portal (Account settings, Keys and credentials, Public key).
+        3. In the messaging profile, set the inbound webhook URL to your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The setup tab shows the path.
+        4. Open the setup tab and check that your numbers show under Numbers.
+
+        Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. The copies are deleted after the number of days in **Days to keep webhooks and picture copies** (default 30).
+
+        If a webhook can't be passed on to the texting module, the module tries again at each pass, up to 5,760 tries (a day at the default interval). Then it stops, writes the reason in its log and deletes the webhook after the same number of days.
+
+        If Telnyx refuses a text because the number isn't registered for business texting (10DLC), the texting module shows that in plain words. Nothing is sent again on its own. Finish the registration in Telnyx, then send the text again.
+    - id: settings
+      title: Telnyx settings
+      keywords: [telnyx, api key, messaging profile, public key, settings]
+      covers: [/modules/texting-telnyx/tabs/setup]
+      body: |
+        - **Telnyx API key:** the key the module sends texts and lists numbers with. It's kept sealed in the core and never shown again.
+        - **Messaging profile id:** the Telnyx messaging profile your texting numbers are on. Every text goes out with it.
+        - **Telnyx webhook public key:** the public key from the Telnyx portal. The module checks every webhook's signature with it.
+        - **How often to work the inbox, in seconds:** default 15. The module also works the inbox right after each webhook comes in.
+        - **Days to keep webhooks and picture copies:** default 30.
+
+        An admin changes these in Admin, Modules, Telnyx texting, Settings.
+    - id: agents
+      title: Agent endpoints
+      keywords: [api, agent, openapi, telnyx]
+      covers: [/modules/texting-telnyx/tabs/setup]
+      body: |
+        Every screen has a JSON endpoint under `/m/texting-telnyx/api/`, listed at `/m/texting-telnyx/api/openapi.json`. Each needs an admin's context token.
+
+        - GET `/m/texting-telnyx/api/setup`: the settings (the API key shows only whether it's saved), help text and the inbound webhook path.
+        - GET `/m/texting-telnyx/api/numbers`: the messaging profile's numbers from Telnyx.
+
+        The texting module reaches this module through the sms.provider.v1 contract: numbers, send and media.
+settings:
+  - key: telnyx_api_key
+    label: Telnyx API key
+    type: string
+    secret: true
+    default: ""
+  - key: messaging_profile_id
+    label: Messaging profile id
+    type: string
+    default: ""
+  - key: webhook_public_key
+    label: Telnyx webhook public key
+    type: string
+    default: ""
+  - key: inbox_interval_seconds
+    label: How often to work the inbox, in seconds
+    type: int
+    default: "15"
+  - key: retention_days
+    label: Days to keep webhooks and picture copies
+    type: int
+    default: "30"
