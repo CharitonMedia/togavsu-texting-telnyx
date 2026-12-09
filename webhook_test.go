@@ -274,3 +274,43 @@ func TestTelnyxHookKeyCacheMODTEL01(t *testing.T) {
 		t.Fatalf("after a worker pass: %d, %d reads (was %d)", code, count(), before)
 	}
 }
+
+// MOD-TEL-01 (review P2): a kept "not set up" copy never holds back a key the admin
+// has just saved; the next signed webhook reads the setting again.
+func TestTelnyxHookKeySavedAfterNotSetUpMODTEL01(t *testing.T) {
+	fake := faketelnyx.Start(t)
+	var mu sync.Mutex
+	values := map[string]string{"inbox_interval_seconds": "15"}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		var rows []map[string]string
+		for k, v := range values {
+			rows = append(rows, map[string]string{"key": k, "value": v})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer core.Close()
+	now := time.Now()
+	srv := New(Config{Core: core.URL, Now: func() time.Time { return now }})
+	_, _ = srv.workPass(context.Background()) // keeps "not set up"
+	wh := fake.Received("profile-sample", "+15555550199", "+15555550100", "Hello from Avery Sample")
+	sig, ts := fake.Sign(wh.Body, now)
+	post := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/hooks/telnyx", strings.NewReader(string(wh.Body)))
+		r.Header.Set("Telnyx-Signature-Ed25519", sig)
+		r.Header.Set("Telnyx-Timestamp", ts)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := post(); code != http.StatusServiceUnavailable {
+		t.Fatalf("not set up: %d", code)
+	}
+	mu.Lock()
+	values["webhook_public_key"] = fake.PublicKey()
+	mu.Unlock()
+	if code := post(); code != http.StatusInternalServerError {
+		t.Fatalf("just saved: %d", code)
+	}
+}

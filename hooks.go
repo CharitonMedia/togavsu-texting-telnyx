@@ -34,9 +34,10 @@ func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, httpUnauthorized, map[string]string{"code": "bad_signature", "message": err.Error() + "."})
 		return
 	}
-	key, err := s.webhookKey(r.Context(), false)
+	key, err := s.webhookKey(r.Context(), keepCached)
 	if err == nil && key.err != nil {
-		key, err = s.webhookKey(r.Context(), true)
+		// Not set up in the kept copy: the admin may have just saved the key.
+		key, err = s.webhookKey(r.Context(), readAgain)
 	}
 	if err != nil {
 		s.c.Log.Printf("texting-telnyx: webhook settings: %v", err)
@@ -51,7 +52,7 @@ func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(verr, telnyx.ErrBadSignature) {
 		// The admin may have changed the key: read it again, at most once per
 		// webhookKeyRecheck, and try the new key.
-		if fresh, err := s.webhookKey(r.Context(), true); err == nil && fresh.err == nil && !fresh.pub.Equal(key.pub) {
+		if fresh, err := s.webhookKey(r.Context(), webhookKeyRecheck); err == nil && fresh.err == nil && !fresh.pub.Equal(key.pub) {
 			verr = telnyx.Verify(fresh.pub, raw, sig, ts, s.now())
 		}
 	}
@@ -91,14 +92,20 @@ type hookKey struct {
 	at     time.Time
 }
 
-// webhookKey returns the in-memory webhook public key, reading the settings from
-// the core only on first use, or with recheck when the copy is older than
-// webhookKeyRecheck. A settings read that fails keeps the old copy. Each worker
-// pass also refreshes the copy from the settings it reads anyway.
-func (s *Server) webhookKey(ctx context.Context, recheck bool) (hookKey, error) {
+// How old the in-memory key may be for webhookKey to return it without a read.
+const (
+	keepCached = time.Duration(-1) // any age
+	readAgain  = time.Duration(0)  // always read
+)
+
+// webhookKey returns the in-memory webhook public key when one is kept and is
+// younger than maxAge (keepCached: any age), and otherwise reads the settings from
+// the core. A settings read that fails keeps the old copy. Each worker pass also
+// refreshes the copy from the settings it reads anyway.
+func (s *Server) webhookKey(ctx context.Context, maxAge time.Duration) (hookKey, error) {
 	s.keyMu.Lock()
 	defer s.keyMu.Unlock()
-	if s.key.loaded && (!recheck || s.now().Sub(s.key.at) < webhookKeyRecheck) {
+	if s.key.loaded && (maxAge < readAgain || s.now().Sub(s.key.at) < maxAge) {
 		return s.key, nil
 	}
 	settings, err := s.loadSettingsMap(ctx)
