@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -92,12 +93,12 @@ func (s *Server) telnyxJSON(ctx context.Context, key, method, apiPath string, bo
 	}
 	resp, err := s.c.HTTP.Do(req)
 	if err != nil {
-		return errTelnyxUnreachable
+		return &unreachableError{mayHaveArrived: !neverConnected(err)}
 	}
 	defer resp.Body.Close()
 	raw, err := readBounded(resp.Body, int64(maxBodyBytes))
 	if err != nil {
-		return err
+		return &unreachableError{mayHaveArrived: true}
 	}
 	if resp.StatusCode < httpOK || resp.StatusCode >= httpMultiple {
 		var problem struct {
@@ -117,6 +118,29 @@ func (s *Server) telnyxJSON(ctx context.Context, key, method, apiPath string, bo
 
 // errTelnyxUnreachable hides the transport error, which can name the request URL.
 var errTelnyxUnreachable = errors.New("Telnyx can't be reached")
+
+// unreachableError is a Telnyx call whose answer never came back. mayHaveArrived
+// is false only when the connection was never made, so Telnyx can't have the request.
+type unreachableError struct{ mayHaveArrived bool }
+
+func (e *unreachableError) Error() string { return errTelnyxUnreachable.Error() }
+
+func (e *unreachableError) Is(target error) bool { return target == errTelnyxUnreachable }
+
+// neverConnected reports a transport error from before any byte of the request
+// left: a failed dial or a proxy that refused the tunnel.
+func neverConnected(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect") {
+		return true
+	}
+	var dns *net.DNSError
+	return errors.As(err, &dns)
+}
+
+// errSendOutcomeUnknown is a send that may have reached Telnyx without its answer
+// coming back. The send's receipt keeps it, so a repeat never sends the text again.
+var errSendOutcomeUnknown = errors.New("Telnyx's answer to a send never came back")
 
 // Number is one number on the messaging profile.
 type Number struct {
@@ -251,10 +275,21 @@ func (s *Server) SendMessage(ctx context.Context, numberID, to, text string, med
 		Data telnyx.Message `json:"data"`
 	}
 	if err := s.telnyxJSON(ctx, c.APIKey, http.MethodPost, "/v2/messages", body, &resp); err != nil {
-		return SendResult{}, err
+		var te *telnyxAPIError
+		var ue *unreachableError
+		switch {
+		case errors.As(err, &te) && te.Status >= httpBadRequest && te.Status < httpServerErr:
+			return SendResult{}, err // Telnyx refused the text; nothing was sent.
+		case errors.As(err, &ue) && !ue.mayHaveArrived:
+			return SendResult{}, err // The request never left.
+		default:
+			s.c.Log.Printf("texting-telnyx: send outcome unknown: %v", err)
+			return SendResult{}, errSendOutcomeUnknown
+		}
 	}
 	if resp.Data.ID == "" {
-		return SendResult{}, errors.New("Telnyx accepted the text without a message id")
+		s.c.Log.Printf("texting-telnyx: send outcome unknown: Telnyx answered without a message id")
+		return SendResult{}, errSendOutcomeUnknown
 	}
 	return SendResult{MessageID: resp.Data.ID, Status: telnyx.Status(resp.Data.FirstTo().Status)}, nil
 }

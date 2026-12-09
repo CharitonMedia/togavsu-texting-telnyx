@@ -102,6 +102,7 @@ type Server struct {
 	sent     []Sent
 	refuse   []Refusal
 	media    map[string]*media
+	drop     int
 }
 
 // Start launches the fake on a loopback listener and registers cleanup.
@@ -192,6 +193,14 @@ func (s *Server) RefuseNext(r Refusal) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refuse = append(s.refuse, r)
+}
+
+// DropNextAnswer makes the next POST /v2/messages accept the message and then close
+// the connection without answering, as when Telnyx's answer is lost on the way.
+func (s *Server) DropNextAnswer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drop++
 }
 
 // Sent returns every message the fake accepted.
@@ -428,7 +437,19 @@ func (s *Server) sendMessage(w http.ResponseWriter, body []byte) {
 	}
 	msg := Sent{ID: uuid.NewString(), From: in.From, To: in.To, Text: in.Text, MediaURLs: append([]string(nil), in.MediaURLs...), MessagingProfileID: in.MessagingProfileID}
 	s.sent = append(s.sent, msg)
+	drop := s.drop > zero
+	if drop {
+		s.drop--
+	}
 	s.mu.Unlock()
+	if drop {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": s.outbound(msg, "queued", nil, "", "", nil)})
 }
 

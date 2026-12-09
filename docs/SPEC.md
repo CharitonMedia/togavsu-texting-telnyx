@@ -59,3 +59,11 @@ The parts of sections 2 and 3 below apply to this module. They are copied unchan
 - **Vendor API references:** 8am (LawPay) at api.8am.com, Google Calendar API v3, Microsoft Graph v1.0 calendar and subscription APIs, DocuSeal's API reference, Zoom Phone API and webhooks, Telnyx Messaging API v2.
 
 Criterion ids: CU3 for core update 3, PLN for payment plans and autopay, CAL for calendar sync, TRC for trust reconciliation, MOD-TXT for texting, MOD-ZSM for Zoom texting, MOD-TEL for Telnyx, MOD-SIG for signing, MOD-TPL for conditional templates, MOD-CPT for the client portal changes. Shared and cross-feature criteria are B3-ALL and B3-INT.
+
+---
+
+## Module notes (not part of the PRD)
+
+These record how the module answers where sms.provider.v1 and the PRD leave the choice open.
+
+- **A send whose answer was lost.** When Telnyx may have taken a text but its answer never came back (the connection dropped after the request left, Telnyx answered 5xx or an unreadable body, or the module couldn't save its receipt), the send answers `unavailable` with "Telnyx may have taken this text, but its answer didn't come back. It won't be sent again for this request." The receipt is kept for the sender and `request_id`, so every repeat gets the same answer and nothing is posted again. If Telnyx did take the text, its message.sent and message.finalized webhooks still become message.status events. A send Telnyx refused, or one whose connection was never made, keeps no receipt, so the consumer may try the same `request_id` again.

@@ -177,9 +177,18 @@ func (s *Server) contractSend(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
-// withIdempotency claims the verified sender and request_id in a transaction before the side effect runs;
-// concurrent repeats wait for its result rather than sending again. A failed send
-// keeps no receipt, so the consumer may try again.
+// sendOutcomeUnknown is the answer to a send whose outcome the module doesn't know:
+// Telnyx may have taken the text. Every repeat of the request gets this answer and
+// nothing is sent again.
+var sendOutcomeUnknown = contractErr("unavailable", "Telnyx may have taken this text, but its answer didn't come back. It won't be sent again for this request. Check the conversation for its status before you send it again.")
+
+// withIdempotency runs one side effect per verified sender and request_id. A
+// transaction-scoped advisory lock on the pair makes concurrent repeats wait for the
+// first call. The claim row is committed before the side effect runs, on its own, so
+// it outlives any failure after that point: a repeat finds the stored answer, or,
+// when no answer was stored (Telnyx's answer was lost, or saving it failed), the
+// unknown-outcome answer, and never sends again. Only a send Telnyx refused, or one
+// that never left, drops its claim, so the consumer may try again.
 func (s *Server) withIdempotency(ctx context.Context, operation string, env contractEnvelope, run func() (any, error)) map[string]any {
 	if s.c.DB == nil {
 		return contractErr("unavailable", "The module's database is unavailable.")
@@ -189,43 +198,53 @@ func (s *Server) withIdempotency(ctx context.Context, operation string, env cont
 		return s.contractResult(nil, err)
 	}
 	defer tx.Rollback()
-	claim, err := tx.ExecContext(ctx, `INSERT INTO contract_request_ids(sender,request_id,operation,result,created_at) VALUES($1,$2,$3,NULL,$4) ON CONFLICT(sender,request_id) DO NOTHING`, env.Sender, env.RequestID, operation, s.now())
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, ID+":contract:"+env.Sender+":"+env.RequestID); err != nil {
 		return s.contractResult(nil, err)
 	}
-	n, err := claim.RowsAffected()
-	if err != nil {
-		return s.contractResult(nil, err)
-	}
-	if n == int64(zero) {
-		var stored []byte
-		var previous string
-		if err := tx.QueryRowContext(ctx, `SELECT operation,result FROM contract_request_ids WHERE sender=$1 AND request_id=$2`, env.Sender, env.RequestID).Scan(&previous, &stored); err != nil {
-			return s.contractResult(nil, err)
-		}
+	var stored []byte
+	var previous string
+	err = tx.QueryRowContext(ctx, `SELECT operation,result FROM contract_request_ids WHERE sender=$1 AND request_id=$2`, env.Sender, env.RequestID).Scan(&previous, &stored)
+	switch {
+	case err == nil:
 		if previous != operation {
 			return contractErr("invalid_input", "request_id was used for another operation.")
+		}
+		if stored == nil {
+			return sendOutcomeUnknown
 		}
 		var out map[string]any
 		if err := json.Unmarshal(stored, &out); err != nil {
 			return s.contractResult(nil, err)
 		}
 		return out
+	case !errors.Is(err, sql.ErrNoRows):
+		return s.contractResult(nil, err)
 	}
-	result, err := run()
-	out := s.contractResult(result, err)
-	if err != nil {
-		return out
+	// Bookkeeping after this point outlives a consumer that hangs up mid-send.
+	keep := context.WithoutCancel(ctx)
+	if _, err := s.c.DB.ExecContext(keep, `INSERT INTO contract_request_ids(sender,request_id,operation,result,created_at) VALUES($1,$2,$3,NULL,$4)`, env.Sender, env.RequestID, operation, s.now()); err != nil {
+		return s.contractResult(nil, err)
+	}
+	result, runErr := run()
+	out := s.contractResult(result, runErr)
+	if runErr != nil {
+		if errors.Is(runErr, errSendOutcomeUnknown) {
+			out = sendOutcomeUnknown
+		} else {
+			// Nothing reached Telnyx, so the consumer may try again with this request_id.
+			if _, err := s.c.DB.ExecContext(keep, `DELETE FROM contract_request_ids WHERE sender=$1 AND request_id=$2 AND result IS NULL`, env.Sender, env.RequestID); err != nil {
+				s.c.Log.Printf("texting-telnyx: dropping a refused send's claim: %v", err)
+			}
+			return out
+		}
 	}
 	raw, err := json.Marshal(out)
+	if err == nil {
+		_, err = s.c.DB.ExecContext(keep, `UPDATE contract_request_ids SET result=$3::jsonb WHERE sender=$1 AND request_id=$2`, env.Sender, env.RequestID, string(raw))
+	}
 	if err != nil {
-		return s.contractResult(nil, err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE contract_request_ids SET result=$3::jsonb WHERE sender=$1 AND request_id=$2`, env.Sender, env.RequestID, string(raw)); err != nil {
-		return s.contractResult(nil, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return s.contractResult(nil, err)
+		// The claim stays without an answer, so a repeat gets the unknown-outcome answer.
+		s.c.Log.Printf("texting-telnyx: saving a send's receipt: %v", err)
 	}
 	return out
 }
