@@ -93,9 +93,9 @@ type hookKey struct {
 }
 
 // How old the in-memory key may be for webhookKey to return it without a read.
-const (
-	keepCached = time.Duration(-1) // any age
-	readAgain  = time.Duration(0)  // always read
+var (
+	keepCached = -time.Duration(one) // any age
+	readAgain  = time.Duration(zero) // always read
 )
 
 // webhookKey returns the in-memory webhook public key when one is kept and is
