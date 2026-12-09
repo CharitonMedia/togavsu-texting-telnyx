@@ -79,6 +79,7 @@ func (s *Server) workPass(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return time.Duration(zero), err
 	}
+	s.noteSettings(settings)
 	interval, err := settingSeconds(settings, "inbox_interval_seconds")
 	if err != nil {
 		return time.Duration(zero), err

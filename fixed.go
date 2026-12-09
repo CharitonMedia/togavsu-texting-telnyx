@@ -29,6 +29,11 @@ var (
 	hour        = time.Duration(sixty) * minute
 	hoursPerDay = time.Duration(two*ten+four) * hour
 	webhookSkew = time.Duration(five) * minute
+
+	// webhookKeyRecheck is how often, at most, a webhook whose signature fails the
+	// in-memory public key makes the module read the key from the core again. It
+	// caps settings reads under forged webhooks; it limits no operation.
+	webhookKeyRecheck = time.Duration(ten) * second
 )
 
 // numbersPageSize is Telnyx's largest page[size] for listing a profile's numbers.

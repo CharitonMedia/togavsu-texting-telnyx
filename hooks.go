@@ -3,6 +3,7 @@ package textingtelnyx
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,19 +27,36 @@ func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"code": "too_large", "message": "The webhook is too big."})
 		return
 	}
-	settings, err := s.loadSettingsMap(r.Context())
+	sig, ts := r.Header.Get(telnyx.SignatureHeader), r.Header.Get(telnyx.TimestampHeader)
+	// Checks that need no key come first, so an unsigned or stale webhook costs no
+	// settings read.
+	if err := telnyx.CheckHeaders(sig, ts, s.now()); err != nil {
+		writeJSON(w, httpUnauthorized, map[string]string{"code": "bad_signature", "message": err.Error() + "."})
+		return
+	}
+	key, err := s.webhookKey(r.Context(), false)
+	if err == nil && key.err != nil {
+		key, err = s.webhookKey(r.Context(), true)
+	}
 	if err != nil {
 		s.c.Log.Printf("texting-telnyx: webhook settings: %v", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "unavailable", "message": "The module can't read its settings right now."})
 		return
 	}
-	pub, err := telnyx.ParsePublicKey(settings["webhook_public_key"])
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "not_set_up", "message": err.Error() + ". An admin enters it in Admin, Modules, Telnyx texting, Settings."})
+	if key.err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "not_set_up", "message": key.err.Error() + ". An admin enters it in Admin, Modules, Telnyx texting, Settings."})
 		return
 	}
-	if err := telnyx.Verify(pub, raw, r.Header.Get(telnyx.SignatureHeader), r.Header.Get(telnyx.TimestampHeader), s.now()); err != nil {
-		writeJSON(w, httpUnauthorized, map[string]string{"code": "bad_signature", "message": err.Error() + "."})
+	verr := telnyx.Verify(key.pub, raw, sig, ts, s.now())
+	if errors.Is(verr, telnyx.ErrBadSignature) {
+		// The admin may have changed the key: read it again, at most once per
+		// webhookKeyRecheck, and try the new key.
+		if fresh, err := s.webhookKey(r.Context(), true); err == nil && fresh.err == nil && !fresh.pub.Equal(key.pub) {
+			verr = telnyx.Verify(fresh.pub, raw, sig, ts, s.now())
+		}
+	}
+	if verr != nil {
+		writeJSON(w, httpUnauthorized, map[string]string{"code": "bad_signature", "message": verr.Error() + "."})
 		return
 	}
 	env, err := telnyx.ParseEnvelope(raw)
@@ -62,6 +80,45 @@ func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Wake()
 	writeJSON(w, httpOK, map[string]string{"status": "ok"})
+}
+
+// hookKey is the webhook public key kept in memory, as read from the core at at.
+// err is why the saved setting can't be used (not set, or unreadable).
+type hookKey struct {
+	loaded bool
+	pub    ed25519.PublicKey
+	err    error
+	at     time.Time
+}
+
+// webhookKey returns the in-memory webhook public key, reading the settings from
+// the core only on first use, or with recheck when the copy is older than
+// webhookKeyRecheck. A settings read that fails keeps the old copy. Each worker
+// pass also refreshes the copy from the settings it reads anyway.
+func (s *Server) webhookKey(ctx context.Context, recheck bool) (hookKey, error) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	if s.key.loaded && (!recheck || s.now().Sub(s.key.at) < webhookKeyRecheck) {
+		return s.key, nil
+	}
+	settings, err := s.loadSettingsMap(ctx)
+	if err != nil {
+		return hookKey{}, err
+	}
+	s.key = parseHookKey(settings, s.now())
+	return s.key, nil
+}
+
+// noteSettings refreshes the in-memory webhook key from settings already read.
+func (s *Server) noteSettings(settings map[string]string) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	s.key = parseHookKey(settings, s.now())
+}
+
+func parseHookKey(settings map[string]string, at time.Time) hookKey {
+	pub, err := telnyx.ParsePublicKey(settings["webhook_public_key"])
+	return hookKey{loaded: true, pub: pub, err: err, at: at}
 }
 
 // Wake asks the worker to work the inbox now rather than at its next interval.

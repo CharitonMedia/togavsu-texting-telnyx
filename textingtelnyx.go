@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CharitonMedia/togavsu/pkg/modulekit"
@@ -76,6 +77,9 @@ type Server struct {
 	c     Config
 	wake  chan struct{}
 	hosts []string
+
+	keyMu sync.Mutex
+	key   hookKey
 }
 
 // New returns the server.

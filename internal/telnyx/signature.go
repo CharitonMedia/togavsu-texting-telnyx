@@ -63,6 +63,27 @@ func Verify(pub ed25519.PublicKey, raw []byte, signature, timestamp string, now 
 	if len(pub) != ed25519.PublicKeySize {
 		return ErrNoKey
 	}
+	if err := CheckHeaders(signature, timestamp, now); err != nil {
+		return err
+	}
+	signature, timestamp = strings.TrimSpace(signature), strings.TrimSpace(timestamp)
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil {
+		return ErrUnreadableSig
+	}
+	msg := make([]byte, zero, len(timestamp)+one+len(raw))
+	msg = append(msg, timestamp...)
+	msg = append(msg, '|')
+	msg = append(msg, raw...)
+	if !ed25519.Verify(pub, msg, sig) {
+		return ErrBadSignature
+	}
+	return nil
+}
+
+// CheckHeaders makes the checks that need no key: both headers are there and the
+// timestamp is within WebhookWindow of now. Verify makes them too.
+func CheckHeaders(signature, timestamp string, now time.Time) error {
 	signature, timestamp = strings.TrimSpace(signature), strings.TrimSpace(timestamp)
 	if signature == "" || timestamp == "" {
 		return ErrNoSignature
@@ -74,17 +95,6 @@ func Verify(pub ed25519.PublicKey, raw []byte, signature, timestamp string, now 
 	at := time.Unix(secs, int64(zero))
 	if d := now.Sub(at); d > WebhookWindow || d < -WebhookWindow {
 		return ErrStale
-	}
-	sig, err := base64.StdEncoding.DecodeString(signature)
-	if err != nil {
-		return ErrUnreadableSig
-	}
-	msg := make([]byte, zero, len(timestamp)+one+len(raw))
-	msg = append(msg, timestamp...)
-	msg = append(msg, '|')
-	msg = append(msg, raw...)
-	if !ed25519.Verify(pub, msg, sig) {
-		return ErrBadSignature
 	}
 	return nil
 }

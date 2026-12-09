@@ -1,11 +1,13 @@
 package textingtelnyx
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,5 +183,94 @@ func TestContractCallChecks(t *testing.T) {
 	srv.Handler().ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "invalid_input") {
 		t.Fatalf("an unknown outer field: %d %s", w.Code, w.Body)
+	}
+}
+
+// MOD-TEL-01 (review P2, settings reads): an unsigned or stale webhook is refused
+// without reading settings, the public key is kept in memory, a forged signature
+// can't make the module read settings again more than once per webhookKeyRecheck,
+// and a changed key is picked up on a miss after that or at the next worker pass.
+func TestTelnyxHookKeyCacheMODTEL01(t *testing.T) {
+	fake := faketelnyx.Start(t)
+	other := faketelnyx.Start(t)
+	var mu sync.Mutex
+	reads := 0
+	values := map[string]string{"webhook_public_key": fake.PublicKey(), "inbox_interval_seconds": "15"}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/api/v1/modules/"+ID+"/settings" {
+			http.NotFound(w, r)
+			return
+		}
+		reads++
+		var rows []map[string]string
+		for k, v := range values {
+			rows = append(rows, map[string]string{"key": k, "value": v})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer core.Close()
+	count := func() int { mu.Lock(); defer mu.Unlock(); return reads }
+	now := time.Now()
+	srv := New(Config{Core: core.URL, Now: func() time.Time { return now }})
+	post := func(body []byte, sig, ts string) int {
+		r := httptest.NewRequest(http.MethodPost, "/hooks/telnyx", strings.NewReader(string(body)))
+		if sig != "" {
+			r.Header.Set("Telnyx-Signature-Ed25519", sig)
+		}
+		if ts != "" {
+			r.Header.Set("Telnyx-Timestamp", ts)
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	wh := fake.Received("profile-sample", "+15555550199", "+15555550100", "Hello from Avery Sample")
+	_, staleTS := fake.Sign(wh.Body, now.Add(-6*time.Minute))
+	for i := 0; i < 50; i++ {
+		if post(wh.Body, "", "") != http.StatusUnauthorized || post(wh.Body, "c2ln", staleTS) != http.StatusUnauthorized {
+			t.Fatal("an unsigned or stale webhook wasn't refused")
+		}
+	}
+	if count() != 0 {
+		t.Fatalf("unsigned webhooks read settings %d times", count())
+	}
+	// A good webhook reads the key once; with no database it then stops at the store.
+	sig, ts := fake.Sign(wh.Body, now)
+	if code := post(wh.Body, sig, ts); code != http.StatusInternalServerError || count() != 1 {
+		t.Fatalf("good webhook: %d, %d reads", code, count())
+	}
+	forged, _ := other.Sign(wh.Body, now)
+	for i := 0; i < 50; i++ {
+		if post(wh.Body, sig, ts) != http.StatusInternalServerError || post(wh.Body, forged, ts) != http.StatusUnauthorized {
+			t.Fatal("the cached key answered wrongly")
+		}
+	}
+	if count() != 1 {
+		t.Fatalf("cached key: %d settings reads, want 1", count())
+	}
+	// The admin changes the key. Once the copy is older than webhookKeyRecheck, a
+	// webhook signed with the new key reads the setting once and passes.
+	mu.Lock()
+	values["webhook_public_key"] = other.PublicKey()
+	mu.Unlock()
+	now = now.Add(webhookKeyRecheck + time.Second)
+	newSig, newTS := other.Sign(wh.Body, now)
+	if code := post(wh.Body, newSig, newTS); code != http.StatusInternalServerError || count() != 2 {
+		t.Fatalf("new key: %d, %d reads", code, count())
+	}
+	oldSig, oldTS := fake.Sign(wh.Body, now)
+	if post(wh.Body, oldSig, oldTS) != http.StatusUnauthorized || count() != 2 {
+		t.Fatalf("old key after the change: %d reads", count())
+	}
+	// A worker pass refreshes the copy from the settings it reads anyway.
+	mu.Lock()
+	values["webhook_public_key"] = fake.PublicKey()
+	mu.Unlock()
+	_, _ = srv.workPass(context.Background())
+	before := count()
+	if code := post(wh.Body, oldSig, oldTS); code != http.StatusInternalServerError || count() != before {
+		t.Fatalf("after a worker pass: %d, %d reads (was %d)", code, count(), before)
 	}
 }
