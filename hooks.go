@@ -88,22 +88,18 @@ func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
 }
 
 // webhookRecord is the carrier record of a verified webhook that becomes a
-// contract event: its exact bytes and Telnyx's signing headers, with
-// signature_verified true because Verify passed on these bytes. An outbound
-// webhook that repeats a file share link the module sent gets none, since no
-// event may carry that link; the log says so without the body.
+// contract event: Telnyx's bytes with every media address and signed URL
+// replaced by [removed], and Telnyx's signing headers, with signature_verified
+// true because Verify passed on the original bytes. Inbound and outbound media
+// urls are both removed; an outbound webhook's media url is the core share link
+// the module sent.
 func (s *Server) webhookRecord(eventType string, at time.Time, h http.Header, raw []byte) *carrierRecord {
 	switch eventType {
-	case telnyx.EventReceived:
-	case telnyx.EventSent, telnyx.EventFinalized:
-		if telnyx.RepeatsLinks(raw) {
-			s.c.Log.Printf("texting-telnyx: carrier record left out: the %s webhook repeats a file share link", eventType)
-			return nil
-		}
+	case telnyx.EventReceived, telnyx.EventSent, telnyx.EventFinalized:
 	default:
 		return nil
 	}
-	return s.newCarrierRecord(sourceWebhook, eventType+" webhook", at, h, webhookRecordHeaders, raw, true)
+	return s.newCarrierRecord(sourceWebhook, eventType+" webhook", at, h, webhookRecordHeaders, raw, true, nil)
 }
 
 // hookKey is the webhook public key kept in memory, as read from the core at at.

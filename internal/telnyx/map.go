@@ -282,34 +282,3 @@ func StatusTime(eventType, occurredAt string, m Message) string {
 	}
 	return ""
 }
-
-// RepeatsLinks reports whether a message.sent or message.finalized webhook, or
-// Telnyx's answer to a send, carries a media url or a web address in an error's
-// words. On outbound messages those are the core's file share links, which no
-// event, response or table may repeat, so such bytes can't go out whole.
-func RepeatsLinks(raw []byte) bool {
-	var body struct {
-		Data struct {
-			Payload *Message `json:"payload"`
-			Message
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return true
-	}
-	msg := body.Data.Message
-	if body.Data.Payload != nil {
-		msg = *body.Data.Payload
-	}
-	for _, m := range msg.Media {
-		if strings.TrimSpace(m.URL) != "" {
-			return true
-		}
-	}
-	for _, e := range msg.Errors {
-		if urlPattern.MatchString(e.Title) || urlPattern.MatchString(e.Detail) {
-			return true
-		}
-	}
-	return false
-}

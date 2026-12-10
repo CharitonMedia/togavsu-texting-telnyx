@@ -326,19 +326,14 @@ func (s *Server) SendMessage(ctx context.Context, numberID, to, text string, med
 		s.c.Log.Printf("texting-telnyx: send outcome unknown: Telnyx answered without a message id")
 		return SendResult{}, errSendOutcomeUnknown
 	}
-	return SendResult{MessageID: resp.Data.ID, Status: telnyx.Status(resp.Data.FirstTo().Status), Record: s.sendRecord(answer, len(media) > zero)}, nil
+	return SendResult{MessageID: resp.Data.ID, Status: telnyx.Status(resp.Data.FirstTo().Status), Record: s.sendRecord(answer, media)}, nil
 }
 
 // sendRecord is the carrier record of Telnyx's answer to a send. Telnyx repeats a
-// text's media urls in its answer, and those are the core's file share links, which
-// no response may repeat: a text with media gets none, and the log says so without
-// the body.
-func (s *Server) sendRecord(answer telnyxAnswer, hadMedia bool) *carrierRecord {
-	if hadMedia || telnyx.RepeatsLinks(answer.Raw) {
-		s.c.Log.Printf("texting-telnyx: carrier record left out: Telnyx's answer to the send repeats a file share link")
-		return nil
-	}
-	return s.newCarrierRecord(sourceAPIResponse, "send answer", answer.At, answer.Header, apiResponseRecordHeaders, answer.Raw, false)
+// text's media urls in its answer, and those are the core's file share links, so
+// the record is made with media, the send's links, removed from the bytes.
+func (s *Server) sendRecord(answer telnyxAnswer, media []string) *carrierRecord {
+	return s.newCarrierRecord(sourceAPIResponse, "send answer", answer.At, answer.Header, apiResponseRecordHeaders, answer.Raw, false, media)
 }
 
 // readBounded always checks the extra byte; overflow never returns partial data.

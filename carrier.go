@@ -1,7 +1,9 @@
 package textingtelnyx
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -10,13 +12,18 @@ import (
 	"github.com/CharitonMedia/togavsu-texting-telnyx/internal/telnyx"
 )
 
-// carrierRecord is sms.provider.v1's carrier record: what Telnyx sent, unchanged,
-// kept as evidence of where a text came from and when.
+// carrierRecord is sms.provider.v1's carrier record: what Telnyx sent, kept as
+// evidence of where a text came from and when. PayloadBase64 is the body with every
+// media address, share link and signed URL replaced by [removed] and every other
+// byte as received; PayloadSHA256 is the hash of the original bytes and Redacted
+// lists the paths of the values replaced.
 type carrierRecord struct {
 	Source            string            `json:"source"`
 	ReceivedAt        string            `json:"received_at"`
 	Headers           map[string]string `json:"headers"`
 	PayloadBase64     string            `json:"payload_base64"`
+	PayloadSHA256     string            `json:"payload_sha256"`
+	Redacted          []string          `json:"redacted"`
 	SignatureVerified bool              `json:"signature_verified"`
 }
 
@@ -41,11 +48,21 @@ var (
 )
 
 // newCarrierRecord builds a record from the exact bytes received at at, keeping
-// only the named headers. It returns nil, and logs why without the body, when the
-// body is over carrierRecordMaxBytes.
-func (s *Server) newCarrierRecord(source, what string, at time.Time, h http.Header, keep []string, raw []byte, verified bool) *carrierRecord {
+// only the named headers. verified is the signature check already made on raw, the
+// original bytes. shareLinks are the CORE-44 links the module was given for a send,
+// if any. Before the record is made, telnyx.RedactMedia replaces every media
+// address, share link and signed URL in the bytes with [removed]. It returns nil,
+// and logs why without the body, when the body is over carrierRecordMaxBytes or
+// can't be read as JSON, since then its media addresses can't be found.
+func (s *Server) newCarrierRecord(source, what string, at time.Time, h http.Header, keep []string, raw []byte, verified bool, shareLinks []string) *carrierRecord {
 	if len(raw) > carrierRecordMaxBytes {
 		s.c.Log.Printf("texting-telnyx: carrier record left out: the %s body is %d bytes, over the 256 KiB limit", what, len(raw))
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	redactedBody, paths, err := telnyx.RedactMedia(raw, shareLinks)
+	if err != nil {
+		s.c.Log.Printf("texting-telnyx: carrier record left out: the %s body can't be read for its media addresses: %v", what, err)
 		return nil
 	}
 	headers := map[string]string{}
@@ -58,7 +75,9 @@ func (s *Server) newCarrierRecord(source, what string, at time.Time, h http.Head
 		Source:            source,
 		ReceivedAt:        at.UTC().Format(time.RFC3339Nano),
 		Headers:           headers,
-		PayloadBase64:     base64.StdEncoding.EncodeToString(raw),
+		PayloadBase64:     base64.StdEncoding.EncodeToString(redactedBody),
+		PayloadSHA256:     hex.EncodeToString(sum[:]),
+		Redacted:          paths,
 		SignatureVerified: verified,
 	}
 }

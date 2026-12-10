@@ -2,9 +2,13 @@ package textingtelnyx
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +73,11 @@ func TestWebhookRecordKeepsOnlyCarrierHeaders(t *testing.T) {
 	if rec.Source != "webhook" || !rec.SignatureVerified || rec.ReceivedAt != "2026-12-09T21:04:05Z" {
 		t.Fatalf("record: %+v", rec)
 	}
+	// A body with no media is kept byte for byte: redacted is [] and the hash is
+	// the original's.
+	if rec.Redacted == nil || len(rec.Redacted) != 0 || !strings.Contains(string(raw), `"redacted":[]`) || rec.PayloadSHA256 != sha256Hex(wh.Body) {
+		t.Fatalf("record: %+v", rec)
+	}
 	// A webhook type that becomes no contract event gets no record.
 	if srv.webhookRecord("message.unknown", at, h, wh.Body) != nil {
 		t.Fatal("a record for a webhook that becomes no event")
@@ -82,38 +91,124 @@ func TestCarrierRecordSizeLimit(t *testing.T) {
 	srv := New(Config{Log: log.New(&logs, "", 0)})
 	marker := "Avery Sample " + uuid.NewString()
 	over := []byte(marker + strings.Repeat("x", 256*1024))
-	if rec := srv.newCarrierRecord(sourceWebhook, "message.received webhook", time.Now(), http.Header{}, webhookRecordHeaders, over, true); rec != nil {
+	if rec := srv.newCarrierRecord(sourceWebhook, "message.received webhook", time.Now(), http.Header{}, webhookRecordHeaders, over, true, nil); rec != nil {
 		t.Fatal("a record over the limit")
 	}
 	if !strings.Contains(logs.String(), "carrier record left out") || strings.Contains(logs.String(), marker) {
 		t.Fatalf("log: %s", logs.String())
 	}
-	at := bytes.Repeat([]byte("x"), 256*1024)
-	if rec := srv.newCarrierRecord(sourceWebhook, "message.received webhook", time.Now(), http.Header{}, webhookRecordHeaders, at, true); rec == nil {
+	at := []byte(`{"text":"` + strings.Repeat("x", 256*1024-len(`{"text":""}`)) + `"}`)
+	if rec := srv.newCarrierRecord(sourceWebhook, "message.received webhook", time.Now(), http.Header{}, webhookRecordHeaders, at, true, nil); rec == nil {
 		t.Fatal("a body at the limit lost its record")
 	}
 }
 
-// Carrier records: an outbound webhook or send answer that repeats a share link the
-// module sent gets no record, and the log names no link.
-func TestCarrierRecordHoldsNoShareLink(t *testing.T) {
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// recordBody decodes a record's payload and checks it is JSON.
+func recordBody(t *testing.T, rec *carrierRecord) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(rec.PayloadBase64)
+	if err != nil || !json.Valid(b) {
+		t.Fatalf("payload: %v", err)
+	}
+	return b
+}
+
+// Carrier records: an inbound webhook and a status webhook with Telnyx media urls,
+// and a send answer that repeats the send's share links, all get a record. The
+// record holds no address from the input: each is replaced with [removed], listed
+// in redacted, and payload_sha256 is the hash of the original bytes. The log names
+// no link. (This replaces TestCarrierRecordHoldsNoShareLink, which expected no
+// record for these bodies under the earlier contract.)
+func TestCarrierRecordRemovesMediaAddresses(t *testing.T) {
 	var logs bytes.Buffer
 	srv := New(Config{Log: log.New(&logs, "", 0)})
-	share := "https://firm.example/share/f/" + uuid.NewString()
-	hook := []byte(`{"data":{"event_type":"message.finalized","id":"ev-1","payload":{"id":"m-1","media":[{"url":"` + share + `"}]}}}`)
-	if srv.webhookRecord(telnyx.EventFinalized, time.Now(), http.Header{}, hook) != nil {
-		t.Fatal("a status webhook record repeats the share link")
+	fake := faketelnyx.Start(t)
+	inboundLink := fake.AddMedia("image/jpeg", []byte("synthetic jpeg"))
+	share := "https://firm.example/files/share/" + uuid.NewString() + "?token=" + uuid.NewString()
+	h := http.Header{"Content-Type": {"application/json"}}
+
+	inbound := fake.Received("profile-sample", "+15555550199", "+15555550100", "A picture from Avery Sample", inboundLink)
+	status := []byte(`{"data":{"event_type":"message.finalized","id":"ev-1","payload":{"id":"m-1","media":[{"url":"` + share + `","content_type":null}],` +
+		`"errors":[{"code":"40300","title":"Media fetch failed","detail":"Couldn't fetch ` + share + `"}]}},"meta":{"attempt":1}}`)
+	answer := telnyxAnswer{Header: http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req-3"}},
+		Raw: []byte(`{"data":{"id":"m-1","text":"The notice","media":[{"url":"` + share + `","content_type":null,"size":null}],"errors":[]}}`), At: time.Now()}
+
+	for _, c := range []struct {
+		name     string
+		rec      *carrierRecord
+		raw      []byte
+		paths    []string
+		links    []string
+		verified bool
+	}{
+		{"message.received", srv.webhookRecord(telnyx.EventReceived, time.Now(), h, inbound.Body), inbound.Body, []string{"data.payload.media[0].url"}, []string{inboundLink}, true},
+		{"message.finalized", srv.webhookRecord(telnyx.EventFinalized, time.Now(), h, status), status, []string{"data.payload.media[0].url", "data.payload.errors[0].detail"}, []string{share}, true},
+		{"send answer", srv.sendRecord(answer, []string{share}), answer.Raw, []string{"data.media[0].url"}, []string{share}, false},
+	} {
+		if c.rec == nil {
+			t.Fatalf("%s: no record", c.name)
+		}
+		body := recordBody(t, c.rec)
+		for _, link := range c.links {
+			if strings.Contains(string(body), link) {
+				t.Fatalf("%s: the record holds %s", c.name, link)
+			}
+		}
+		if strings.Contains(string(body), "X-Amz-Signature") || strings.Contains(string(body), "token=") {
+			t.Fatalf("%s: a signed URL is in the record: %s", c.name, body)
+		}
+		if strings.Join(c.rec.Redacted, "|") != strings.Join(c.paths, "|") {
+			t.Fatalf("%s: redacted %q, want %q", c.name, c.rec.Redacted, c.paths)
+		}
+		if c.rec.PayloadSHA256 != sha256Hex(c.raw) || c.rec.SignatureVerified != c.verified {
+			t.Fatalf("%s: record %+v", c.name, c.rec)
+		}
+		// Every other byte is as received: putting the addresses back gives the original.
+		restored := string(body)
+		for _, link := range c.links {
+			restored = strings.Replace(restored, `"[removed]"`, strconv.Quote(link), 1)
+		}
+		if c.name == "message.finalized" {
+			restored = strings.Replace(restored, `"[removed]"`, strconv.Quote("Couldn't fetch "+share), 1)
+		}
+		if restored != strings.ReplaceAll(string(c.raw), `\u0026`, "&") && restored != string(c.raw) {
+			t.Fatalf("%s: other bytes changed:\n%s\n%s", c.name, restored, c.raw)
+		}
 	}
-	answer := telnyxAnswer{Header: http.Header{"Content-Type": {"application/json"}}, Raw: []byte(`{"data":{"id":"m-1","media":[{"url":"` + share + `"}]}}`), At: time.Now()}
-	if srv.sendRecord(answer, true) != nil {
-		t.Fatal("a send record repeats the share link")
-	}
-	if strings.Contains(logs.String(), share) || !strings.Contains(logs.String(), "repeats a file share link") {
+	if strings.Contains(logs.String(), share) || strings.Contains(logs.String(), inboundLink) {
 		t.Fatalf("log: %s", logs.String())
 	}
+
+	// A send answer without media is kept byte for byte, with redacted [].
 	plain := telnyxAnswer{Header: http.Header{"Content-Type": {"application/json"}, "Content-Length": {"30"}, "X-Request-Id": {"req-2"}}, Raw: []byte(`{"data":{"id":"m-2","media":[]}}`), At: time.Now()}
-	rec := srv.sendRecord(plain, false)
+	rec := srv.sendRecord(plain, nil)
 	if rec == nil || rec.Source != "api_response" || rec.SignatureVerified || len(rec.Headers) != 2 || rec.Headers["x-request-id"] != "req-2" {
 		t.Fatalf("send record: %+v", rec)
+	}
+	if !bytes.Equal(recordBody(t, rec), plain.Raw) || rec.Redacted == nil || len(rec.Redacted) != 0 || rec.PayloadSHA256 != sha256Hex(plain.Raw) {
+		t.Fatalf("send record: %+v", rec)
+	}
+}
+
+// Carrier records: a body that isn't JSON gets no record, since its media
+// addresses can't be found, and the log says so without the body.
+func TestCarrierRecordNullWhenNotJSON(t *testing.T) {
+	var logs bytes.Buffer
+	srv := New(Config{Log: log.New(&logs, "", 0)})
+	marker := "Avery Sample " + uuid.NewString()
+	raw := []byte(`<html>` + marker + ` https://media.telnyx.com/a?X-Amz-Signature=s</html>`)
+	if rec := srv.webhookRecord(telnyx.EventReceived, time.Now(), http.Header{}, raw); rec != nil {
+		t.Fatalf("a record for a body that isn't JSON: %+v", rec)
+	}
+	if rec := srv.sendRecord(telnyxAnswer{Header: http.Header{}, Raw: raw, At: time.Now()}, nil); rec != nil {
+		t.Fatalf("a send record for a body that isn't JSON: %+v", rec)
+	}
+	if !strings.Contains(logs.String(), "carrier record left out") || strings.Contains(logs.String(), marker) || strings.Contains(logs.String(), "X-Amz") {
+		t.Fatalf("log: %s", logs.String())
 	}
 }
