@@ -34,7 +34,7 @@ func TestPackageFiles(t *testing.T) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	want := "migrations/0001_inbox.sql pending.yaml togavsu-module.yaml"
+	want := "migrations/0001_inbox.sql migrations/0002_carrier_records.sql pending.yaml togavsu-module.yaml"
 	if got := strings.Join(names, " "); got != want {
 		t.Fatalf("package files:\n%s\nwant\n%s", got, want)
 	}
@@ -46,7 +46,7 @@ func TestManifestShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ID != "texting-telnyx" || Version != "1.0.0" {
+	if ID != "texting-telnyx" || Version != "1.1.0" {
 		t.Errorf("constants: %s %s", ID, Version)
 	}
 	if m.ID != ID || m.Name != "Telnyx texting" || m.Version != Version ||
@@ -76,7 +76,7 @@ func TestManifestShape(t *testing.T) {
 	for _, op := range m.Provides[0].Operations {
 		ops = append(ops, op.Name+"="+op.Path)
 	}
-	if got := strings.Join(ops, " "); got != "numbers=/contracts/sms/numbers send=/contracts/sms/send media=/contracts/sms/media" {
+	if got := strings.Join(ops, " "); got != "numbers=/contracts/sms/numbers send=/contracts/sms/send media=/contracts/sms/media media_filed=/contracts/sms/media_filed" {
 		t.Errorf("operations: %s", got)
 	}
 	type spec struct {
@@ -127,7 +127,7 @@ func TestManifestPathsServed(t *testing.T) {
 			t.Errorf("%s %s = %d, want %d", c.method, c.path, rec.Code, c.want)
 		}
 	}
-	for _, p := range []string{"/hooks/telnyx", "/contracts/sms/numbers", "/contracts/sms/send", "/contracts/sms/media"} {
+	for _, p := range []string{"/hooks/telnyx", "/contracts/sms/numbers", "/contracts/sms/send", "/contracts/sms/media", "/contracts/sms/media_filed"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, p, nil))
 		if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {

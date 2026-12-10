@@ -70,6 +70,8 @@ type Message struct {
 	Text               string     `json:"text"`
 	Media              []Media    `json:"media"`
 	ReceivedAt         string     `json:"received_at"`
+	SentAt             string     `json:"sent_at"`
+	CompletedAt        string     `json:"completed_at"`
 	Cost               *Cost      `json:"cost"`
 	Errors             []APIError `json:"errors"`
 }
@@ -262,4 +264,21 @@ func StripMediaURLs(raw []byte) ([]byte, []string, error) {
 		return nil, nil, err
 	}
 	return out, links, nil
+}
+
+// StatusTime is Telnyx's own time for the status a message.sent or
+// message.finalized webhook reports, as Telnyx gave it: sent_at for message.sent,
+// completed_at for message.finalized, then the other of the two, then the event's
+// occurred_at. It is "" when the webhook gives none.
+func StatusTime(eventType, occurredAt string, m Message) string {
+	first, second := m.CompletedAt, m.SentAt
+	if eventType == EventSent {
+		first, second = m.SentAt, m.CompletedAt
+	}
+	for _, at := range []string{first, second, occurredAt} {
+		if at = strings.TrimSpace(at); at != "" {
+			return at
+		}
+	}
+	return ""
 }

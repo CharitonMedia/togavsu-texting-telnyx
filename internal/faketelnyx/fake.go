@@ -103,6 +103,7 @@ type Server struct {
 	refuse   []Refusal
 	media    map[string]*media
 	drop     int
+	answers  [][]byte
 }
 
 // Start launches the fake on a loopback listener and registers cleanup.
@@ -450,7 +451,25 @@ func (s *Server) sendMessage(w http.ResponseWriter, body []byte) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.outbound(msg, "queued", nil, "", "", nil)})
+	answer, _ := json.Marshal(map[string]any{"data": s.outbound(msg, "queued", nil, "", "", nil)})
+	s.mu.Lock()
+	s.answers = append(s.answers, answer)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(answer)
+}
+
+// SendAnswers returns the exact bodies the fake answered POST /v2/messages with, in
+// order, for each message it accepted.
+func (s *Server) SendAnswers() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]byte, zero, len(s.answers))
+	for _, a := range s.answers {
+		out = append(out, append([]byte(nil), a...))
+	}
+	return out
 }
 
 func (s *Server) outbound(m Sent, status string, at *time.Time, cost, currency string, errs []map[string]any) map[string]any {

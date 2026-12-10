@@ -173,7 +173,7 @@ func (s *Server) contractSend(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"provider_message_id": sent.MessageID, "status": sent.Status}, nil
+		return map[string]any{"provider_message_id": sent.MessageID, "status": sent.Status, "carrier_record": sent.Record}, nil
 	}))
 }
 
@@ -250,6 +250,11 @@ func (s *Server) withIdempotency(ctx context.Context, operation string, env cont
 }
 
 // media serves a staged inbound file. Telnyx's own link has usually expired by now.
+// The copy stays until texting confirms with media_filed that it saved the bytes, or
+// until retention_days runs out, so every media call until then, a replay of the same
+// request_id included, answers with the file. The answer is checked against the core's
+// contract limit as the core will see it: the whole encoded answer, base64 and JSON
+// envelope included, not the raw file size.
 func (s *Server) contractMedia(w http.ResponseWriter, r *http.Request) {
 	env, ok := s.readContract(w, r, "media")
 	if !ok {
@@ -262,7 +267,68 @@ func (s *Server) contractMedia(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, httpOK, contractErr("invalid_input", "media_ref is required."))
 		return
 	}
-	writeJSON(w, httpOK, s.contractResult(s.stagedMedia(r.Context(), in.MediaRef)))
+	out := s.contractResult(s.stagedMedia(r.Context(), in.MediaRef))
+	if ok, _ := out["ok"].(bool); ok {
+		over, err := s.overContractLimit(r.Context(), out)
+		switch {
+		case err != nil:
+			out = s.contractResult(nil, err)
+		case over:
+			out = contractErr("too_large", "The picture or file is bigger than the core's contract size limit.")
+		}
+	}
+	writeJSON(w, httpOK, out)
+}
+
+// encodedSize is the number of bytes writeJSON sends for v.
+func encodedSize(v any) (int64, error) {
+	var b bytes.Buffer
+	if err := json.NewEncoder(&b).Encode(v); err != nil {
+		return int64(zero), err
+	}
+	return int64(b.Len()), nil
+}
+
+// overContractLimit reports whether an answer, encoded as writeJSON sends it, is
+// bigger than the core's modules.contract_call_max_bytes setting, so the core would
+// refuse it.
+func (s *Server) overContractLimit(ctx context.Context, answer any) (bool, error) {
+	n, err := s.c.ContractCallMaxBytes(ctx)
+	if err != nil {
+		return false, err
+	}
+	size, err := encodedSize(answer)
+	if err != nil {
+		return false, err
+	}
+	return size > n, nil
+}
+
+// media_filed is texting's word that it has saved the bytes of one picture or file,
+// filed on a matter or held in its own staging. The module deletes its copy at once,
+// and media answers expired for that ref from then on. It is idempotent: an unknown
+// ref, one already confirmed and one already deleted all answer ok.
+func (s *Server) contractMediaFiled(w http.ResponseWriter, r *http.Request) {
+	env, ok := s.readContract(w, r, "media_filed")
+	if !ok {
+		return
+	}
+	var in struct {
+		MediaRef string `json:"media_ref"`
+	}
+	if err := json.Unmarshal(env.Input, &in); err != nil || strings.TrimSpace(in.MediaRef) == "" {
+		writeJSON(w, httpOK, contractErr("invalid_input", "media_ref is required."))
+		return
+	}
+	writeJSON(w, httpOK, s.contractResult(map[string]any{}, s.mediaFiled(r.Context(), in.MediaRef)))
+}
+
+func (s *Server) mediaFiled(ctx context.Context, ref string) error {
+	if s.c.DB == nil {
+		return errors.New("module database unavailable")
+	}
+	_, err := s.c.DB.ExecContext(ctx, `UPDATE staged_media SET bytes=NULL,source_url=NULL,state=$2 WHERE ref=$1 AND state<>$2`, ref, mediaExpired)
+	return err
 }
 
 func (s *Server) stagedMedia(ctx context.Context, ref string) (any, error) {
@@ -286,13 +352,6 @@ func (s *Server) stagedMedia(ctx context.Context, ref string) (any, error) {
 	case mediaHeld:
 		if body == nil {
 			break
-		}
-		limit, err := s.mediaByteLimit(ctx, ct)
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(body)) > limit {
-			return nil, &operationError{Code: "too_large", Message: "The picture or file is bigger than the core's contract size limit."}
 		}
 		return map[string]any{"content_type": ct, "bytes_base64": base64.StdEncoding.EncodeToString(body)}, nil
 	}

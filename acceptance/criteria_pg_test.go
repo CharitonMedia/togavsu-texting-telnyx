@@ -85,7 +85,7 @@ func TestMODTEL02SendAndFinalizedCost(t *testing.T) {
 		t.Fatalf("numbers: %+v", numbers)
 	}
 
-	share := "https://firm.example/files/share/" + uuid.NewString() + "?token=" + uuid.NewString()
+	share := testShareLink()
 	requestID := uuid.NewString()
 	input := map[string]any{"provider_number_id": firmNumID, "to_e164": averyNumber, "body": "Your hearing in Testcounty is set. Jordan Testwell", "media": []string{share}}
 	sent, r := k.call("send", requestID, input)

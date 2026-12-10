@@ -22,6 +22,9 @@ import (
 // its inbound picture links on their own staging rows, then acknowledged, and the
 // worker is woken to fetch the pictures before Telnyx's links expire.
 func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
+	// The receive time and the exact bytes are taken before anything is parsed, for
+	// the event's carrier record.
+	at := s.now()
 	raw, err := readBounded(r.Body, int64(maxBodyBytes))
 	if err != nil {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"code": "too_large", "message": "The webhook is too big."})
@@ -74,13 +77,29 @@ func (s *Server) telnyxHook(w http.ResponseWriter, r *http.Request) {
 		// Outbound webhooks repeat the core share links the module sent; none is kept.
 		links = nil
 	}
-	if err := s.insertInbox(r.Context(), env, stored, links); err != nil {
+	record := s.webhookRecord(env.Data.EventType, at, r.Header, raw)
+	if err := s.insertInbox(r.Context(), env, stored, links, at, record); err != nil {
 		s.c.Log.Printf("texting-telnyx: inbox insert failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "unavailable", "message": "The webhook couldn't be stored. Telnyx will send it again."})
 		return
 	}
 	s.Wake()
 	writeJSON(w, httpOK, map[string]string{"status": "ok"})
+}
+
+// webhookRecord is the carrier record of a verified webhook that becomes a
+// contract event: Telnyx's bytes with every media address and signed URL
+// replaced by [removed], and Telnyx's signing headers, with signature_verified
+// true because Verify passed on the original bytes. Inbound and outbound media
+// urls are both removed; an outbound webhook's media url is the core share link
+// the module sent.
+func (s *Server) webhookRecord(eventType string, at time.Time, h http.Header, raw []byte) *carrierRecord {
+	switch eventType {
+	case telnyx.EventReceived, telnyx.EventSent, telnyx.EventFinalized:
+	default:
+		return nil
+	}
+	return s.newCarrierRecord(sourceWebhook, eventType+" webhook", at, h, webhookRecordHeaders, raw, true, nil)
 }
 
 // hookKey is the webhook public key kept in memory, as read from the core at at.
@@ -136,9 +155,15 @@ func (s *Server) Wake() {
 	}
 }
 
-// insertInbox commits the delivery and its staged picture rows before the webhook is
-// acknowledged. Telnyx's event id dedupes a webhook Telnyx sends again.
-func (s *Server) insertInbox(ctx context.Context, env telnyx.Envelope, stored []byte, links []string) error {
+// insertInbox commits the delivery, its staged picture rows and its carrier record
+// before the webhook is acknowledged. Telnyx's event id dedupes a webhook Telnyx
+// sends again; the first delivery's record is the one kept. The record waits in
+// carrier_records only until the row's event goes out.
+func (s *Server) insertInbox(ctx context.Context, env telnyx.Envelope, stored []byte, links []string, at time.Time, record *carrierRecord) error {
+	recordJSON, err := carrierRecordJSON(record)
+	if err != nil {
+		return err
+	}
 	if s.c.DB == nil {
 		return errors.New("module database is unavailable")
 	}
@@ -150,7 +175,7 @@ func (s *Server) insertInbox(ctx context.Context, env telnyx.Envelope, stored []
 	id := uuid.NewString()
 	res, err := tx.ExecContext(ctx, `INSERT INTO webhook_inbox(id,telnyx_event_id,event_type,received_at,status,payload,next_attempt_at)
  VALUES($1,$2,$3,$4,$5,$6::jsonb,$4) ON CONFLICT(telnyx_event_id) DO NOTHING`,
-		id, env.Data.ID, env.Data.EventType, s.now(), inboxReceived, string(stored))
+		id, env.Data.ID, env.Data.EventType, at, inboxReceived, string(stored))
 	if err != nil {
 		return err
 	}
@@ -160,6 +185,11 @@ func (s *Server) insertInbox(ctx context.Context, env telnyx.Envelope, stored []
 	}
 	if n == int64(zero) {
 		return tx.Commit()
+	}
+	if recordJSON != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO carrier_records(inbox_id,record) VALUES($1,$2::jsonb)`, id, string(recordJSON)); err != nil {
+			return err
+		}
 	}
 	for i, link := range links {
 		state := mediaPending
