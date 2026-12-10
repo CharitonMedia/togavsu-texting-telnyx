@@ -17,7 +17,21 @@ passes each one to the module, which checks its Ed25519 signature with the webho
 portal and refuses it when the signature is wrong or the timestamp is more than 5 minutes off. A webhook that
 passes is stored in the module's inbox before Telnyx gets its answer. The worker works the inbox every 15
 seconds, and at once when a webhook comes in, so the pictures a client sends are copied before Telnyx's links
-expire. The copies are kept for 30 days.
+expire.
+
+## Pictures clients send
+
+The texting module gets each picture through the media operation. The module keeps its copy until the texting
+module calls media_filed for that picture, which it does only once it has saved the bytes, on a matter or in its
+own staging. Until then every media call answers with the file, a repeat of the same request id included, so an
+answer lost on the way or refused by the core never loses the picture. If media_filed never comes, the copy is
+deleted after Days to keep webhooks and picture copies (default 30). After either, media answers `expired`.
+media_filed answers ok for a picture it doesn't know, one already confirmed and one already deleted, so the
+texting module can repeat it until it gets an answer.
+
+A picture is answered `too_large` when the whole answer, the file in base64 inside the JSON envelope, is bigger
+than the core's `modules.contract_call_max_bytes` setting, because that is what the core measures. A file just
+under the setting is still too large once it is encoded.
 
 Sending posts one message to Telnyx with the messaging profile id and the core's file share links as
 `media_urls`. The module never reads a share link itself: Telnyx reads each one to get the file, as

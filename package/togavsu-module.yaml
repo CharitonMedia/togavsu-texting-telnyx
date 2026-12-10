@@ -38,6 +38,8 @@ provides:
         path: /contracts/sms/send
       - name: media
         path: /contracts/sms/media
+      - name: media_filed
+        path: /contracts/sms/media_filed
 tabs:
   - id: setup
     title: Telnyx setup
@@ -69,7 +71,7 @@ help:
         3. In the messaging profile, set the inbound webhook URL to your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The setup tab shows the path.
         4. Open the setup tab and check that your numbers show under Numbers.
 
-        Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. The copies are deleted after the number of days in **Days to keep webhooks and picture copies** (default 30).
+        Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. A copy is deleted once the texting module confirms it saved the picture, or after the number of days in **Days to keep webhooks and picture copies** (default 30) if it never does.
 
         If a webhook can't be passed on to the texting module, the module tries again at each pass, up to 5,760 tries (a day at the default interval). Then it stops, writes the reason in its log and deletes the webhook after the same number of days.
 
@@ -96,7 +98,7 @@ help:
         - GET `/m/texting-telnyx/api/setup`: the settings (the API key shows only whether it's saved), help text and the inbound webhook path.
         - GET `/m/texting-telnyx/api/numbers`: the messaging profile's numbers from Telnyx.
 
-        The texting module reaches this module through the sms.provider.v1 contract: numbers, send and media.
+        The texting module reaches this module through the sms.provider.v1 contract: numbers, send, media and media_filed.
 settings:
   - key: telnyx_api_key
     label: Telnyx API key

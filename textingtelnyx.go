@@ -134,6 +134,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /contracts/sms/numbers", s.contractNumbers)
 	m.HandleFunc("POST /contracts/sms/send", s.contractSend)
 	m.HandleFunc("POST /contracts/sms/media", s.contractMedia)
+	m.HandleFunc("POST /contracts/sms/media_filed", s.contractMediaFiled)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	m.HandleFunc("GET /static/{name}", s.static)
 	return m

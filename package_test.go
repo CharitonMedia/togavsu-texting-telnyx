@@ -76,7 +76,7 @@ func TestManifestShape(t *testing.T) {
 	for _, op := range m.Provides[0].Operations {
 		ops = append(ops, op.Name+"="+op.Path)
 	}
-	if got := strings.Join(ops, " "); got != "numbers=/contracts/sms/numbers send=/contracts/sms/send media=/contracts/sms/media" {
+	if got := strings.Join(ops, " "); got != "numbers=/contracts/sms/numbers send=/contracts/sms/send media=/contracts/sms/media media_filed=/contracts/sms/media_filed" {
 		t.Errorf("operations: %s", got)
 	}
 	type spec struct {
@@ -127,7 +127,7 @@ func TestManifestPathsServed(t *testing.T) {
 			t.Errorf("%s %s = %d, want %d", c.method, c.path, rec.Code, c.want)
 		}
 	}
-	for _, p := range []string{"/hooks/telnyx", "/contracts/sms/numbers", "/contracts/sms/send", "/contracts/sms/media"} {
+	for _, p := range []string{"/hooks/telnyx", "/contracts/sms/numbers", "/contracts/sms/send", "/contracts/sms/media", "/contracts/sms/media_filed"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, p, nil))
 		if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
