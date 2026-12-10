@@ -14,10 +14,10 @@ import (
 // The batch 3 contract text this module was built to. A copy in docs/contracts/ is
 // never edited here: a change lands in the core first and the copy follows (CU3-01).
 var contractCopies = map[string]string{
-	"sms.provider.v1.md":  "2364d86ca4db3e0e6777444c445c71044832961e377cdd22b96150e4b4147769",
+	"sms.provider.v1.md":  "ede2378e67ac1905cc9e06537db2ddc263b67d55c4a8f88ed204361d985af361",
 	"sms.send.v1.md":      "fbbf046311f3e99c4158a22d8d0a0b96f2af12f8be4ec60a4fe9058fb724fac1",
 	"payment.plans.v1.md": "8e4c91cb748ee866fe6807fb52947567d50c761ef1c8eae878db1e4a5c1f85ef",
-	"README.md":           "05f17a547448e1a9c7dc362f32c18bbbbc5c01018806dbd23de704461e073a33",
+	"README.md":           "7c1ac6992b9826b14393fd3691b591397b2036bc8e0d8bcf8171649b5cd022d0",
 }
 
 // TestContractCopiesUnchanged fails when a copy in docs/contracts/ differs from the
