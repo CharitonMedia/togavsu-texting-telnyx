@@ -108,6 +108,14 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// testShareLink is a CORE-44 file share link in its real shape: the firm's host,
+// /share/f/ and a base64url token of 32 bytes in the path, with no query string
+// (core internal/core/file_share.go).
+func testShareLink() string {
+	token := sha256.Sum256([]byte(uuid.NewString()))
+	return "https://firm.example/share/f/" + base64.RawURLEncoding.EncodeToString(token[:])
+}
+
 // recordBody decodes a record's payload and checks it is JSON.
 func recordBody(t *testing.T, rec *carrierRecord) []byte {
 	t.Helper()
@@ -129,10 +137,15 @@ func TestCarrierRecordRemovesMediaAddresses(t *testing.T) {
 	srv := New(Config{Log: log.New(&logs, "", 0)})
 	fake := faketelnyx.Start(t)
 	inboundLink := fake.AddMedia("image/jpeg", []byte("synthetic jpeg"))
-	share := "https://firm.example/files/share/" + uuid.NewString() + "?token=" + uuid.NewString()
+	share := testShareLink()
+	echoed := testShareLink()
 	h := http.Header{"Content-Type": {"application/json"}}
 
 	inbound := fake.Received("profile-sample", "+15555550199", "+15555550100", "A picture from Avery Sample", inboundLink)
+	// A share link echoed in the message text, with no query string, in a webhook
+	// the module redacts with no share-link list.
+	echoText := "Is this the file? " + echoed
+	echo := fake.Received("profile-sample", "+15555550199", "+15555550100", echoText)
 	status := []byte(`{"data":{"event_type":"message.finalized","id":"ev-1","payload":{"id":"m-1","media":[{"url":"` + share + `","content_type":null}],` +
 		`"errors":[{"code":"40300","title":"Media fetch failed","detail":"Couldn't fetch ` + share + `"}]}},"meta":{"attempt":1}}`)
 	answer := telnyxAnswer{Header: http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req-3"}},
@@ -145,10 +158,12 @@ func TestCarrierRecordRemovesMediaAddresses(t *testing.T) {
 		paths    []string
 		links    []string
 		verified bool
+		values   []string // the original value of each [removed], when it isn't the link alone
 	}{
-		{"message.received", srv.webhookRecord(telnyx.EventReceived, time.Now(), h, inbound.Body), inbound.Body, []string{"data.payload.media[0].url"}, []string{inboundLink}, true},
-		{"message.finalized", srv.webhookRecord(telnyx.EventFinalized, time.Now(), h, status), status, []string{"data.payload.media[0].url", "data.payload.errors[0].detail"}, []string{share}, true},
-		{"send answer", srv.sendRecord(answer, []string{share}), answer.Raw, []string{"data.media[0].url"}, []string{share}, false},
+		{"message.received", srv.webhookRecord(telnyx.EventReceived, time.Now(), h, inbound.Body), inbound.Body, []string{"data.payload.media[0].url"}, []string{inboundLink}, true, nil},
+		{"message.received, share link in the text", srv.webhookRecord(telnyx.EventReceived, time.Now(), h, echo.Body), echo.Body, []string{"data.payload.text"}, []string{echoed}, true, []string{echoText}},
+		{"message.finalized", srv.webhookRecord(telnyx.EventFinalized, time.Now(), h, status), status, []string{"data.payload.media[0].url", "data.payload.errors[0].detail"}, []string{share}, true, []string{share, "Couldn't fetch " + share}},
+		{"send answer", srv.sendRecord(answer, []string{share}), answer.Raw, []string{"data.media[0].url"}, []string{share}, false, nil},
 	} {
 		if c.rec == nil {
 			t.Fatalf("%s: no record", c.name)
@@ -170,17 +185,18 @@ func TestCarrierRecordRemovesMediaAddresses(t *testing.T) {
 		}
 		// Every other byte is as received: putting the addresses back gives the original.
 		restored := string(body)
-		for _, link := range c.links {
-			restored = strings.Replace(restored, `"[removed]"`, strconv.Quote(link), 1)
+		values := c.values
+		if values == nil {
+			values = c.links
 		}
-		if c.name == "message.finalized" {
-			restored = strings.Replace(restored, `"[removed]"`, strconv.Quote("Couldn't fetch "+share), 1)
+		for _, v := range values {
+			restored = strings.Replace(restored, `"[removed]"`, strconv.Quote(v), 1)
 		}
 		if restored != strings.ReplaceAll(string(c.raw), `\u0026`, "&") && restored != string(c.raw) {
 			t.Fatalf("%s: other bytes changed:\n%s\n%s", c.name, restored, c.raw)
 		}
 	}
-	if strings.Contains(logs.String(), share) || strings.Contains(logs.String(), inboundLink) {
+	if strings.Contains(logs.String(), share) || strings.Contains(logs.String(), echoed) || strings.Contains(logs.String(), inboundLink) {
 		t.Fatalf("log: %s", logs.String())
 	}
 

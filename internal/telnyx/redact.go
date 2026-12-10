@@ -20,6 +20,18 @@ var mediaKeys = map[string]bool{"media": true, "media_urls": true}
 // Telnyx can repeat a share link it couldn't fetch.
 var errorWords = []string{"error", "detail", "title"}
 
+// textPaths are the message text fields: the words a person typed, in a message
+// webhook (data.payload.text) and in Telnyx's answer to a send (data.text). An
+// address with a query string there is the person's own link, such as a maps
+// link, not a carrier media address, so it stays; a share link there still
+// takes the whole value.
+var textPaths = map[string]bool{"data.payload.text": true, "data.text": true}
+
+// shareLinkPath is the path every CORE-44 file share link carries
+// (https://<firm host>/share/f/<token>). Its token is in the path, so the link
+// has no query string.
+const shareLinkPath = "/share/f/"
+
 // webAddress is any address with a scheme, such as https://, s3:// or ftp://.
 var webAddress = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://\S+`)
 
@@ -45,8 +57,16 @@ var (
 //   - it sits under a key about an error (error, errors, detail, title) and holds
 //     an address, since Telnyx repeats a link it couldn't fetch there and a status
 //     webhook comes after the module has let go of the send's links;
-//   - it holds an address with a query string anywhere, which is how a signed URL
-//     carries its signature.
+//   - it holds a CORE-44 share link, any address whose path holds /share/f/,
+//     anywhere in the body, whether or not the module was given the send's links
+//     (a webhook never is), and in the message text field too;
+//   - it holds an address with a query string anywhere but the message text field
+//     (data.payload.text, data.text), which is how a signed URL carries its
+//     signature. In the message text field an address with a query string is
+//     the person's own link and stays.
+//
+// The checks read each value decoded, so an escaped address (https:\/\/...)
+// counts the same as a plain one.
 //
 // An error means the body can't be read as JSON, so its media addresses can't be
 // found and the caller makes no record.
@@ -179,7 +199,7 @@ func (w *redactWalker) value(path string, c redactContext, depth int) error {
 		if err != nil {
 			return err
 		}
-		if w.removes(text, c) {
+		if w.removes(text, path, c) {
 			w.hits = append(w.hits, redactHit{path: path, start: start, end: w.i})
 		}
 	default:
@@ -208,7 +228,7 @@ func (w *redactWalker) str() (string, error) {
 	return text, nil
 }
 
-func (w *redactWalker) removes(text string, c redactContext) bool {
+func (w *redactWalker) removes(text, path string, c redactContext) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
 	}
@@ -217,6 +237,9 @@ func (w *redactWalker) removes(text string, c redactContext) bool {
 			return true
 		}
 	}
+	if holdsShareLink(text) {
+		return true
+	}
 	if c.media && strings.Contains(c.key, "url") {
 		return true
 	}
@@ -224,10 +247,21 @@ func (w *redactWalker) removes(text string, c redactContext) bool {
 	if len(addresses) > zero && (c.media || c.error) {
 		return true
 	}
+	if textPaths[path] {
+		return false
+	}
 	for _, a := range addresses {
 		if strings.Contains(a, "?") {
 			return true
 		}
 	}
 	return false
+}
+
+// holdsShareLink reports whether text holds a CORE-44 share link: /share/f/ in
+// the text as written or with its escaped slashes (%2F) decoded, so a link passed
+// on inside another address (?url=https%3A%2F%2F...%2Fshare%2Ff%2F...) counts too.
+func holdsShareLink(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, shareLinkPath) || strings.Contains(strings.ReplaceAll(lower, "%2f", "/"), shareLinkPath)
 }

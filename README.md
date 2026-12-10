@@ -41,9 +41,18 @@ leaves every other byte as Telnyx sent it. That covers:
 - each media url in `media`, in Telnyx's answer to a send (`data.media[N].url`) and in every message webhook
   (`data.payload.media[N].url`): an inbound picture's presigned link or an outbound text's share link;
 - any value that holds one of the send's share links;
+- any value that holds a core file share link, an address whose path holds `/share/f/`
+  (`https://<firm host>/share/f/<token>`, with no query string), anywhere in the body, even when the module
+  wasn't given the send's links, as with every webhook; escaped forms count, since each value is read decoded;
 - any value about an error (under `errors`, `detail` or `title`) that holds a web address, since Telnyx repeats
   a link it couldn't fetch there;
-- any web address with a query string anywhere in the body, which is how a signed URL carries its signature.
+- any web address with a query string anywhere in the body except the message text, which is how a signed URL
+  carries its signature.
+
+The message text (`data.payload.text` in a webhook, `data.text` in a send's answer) holds the words a person
+typed, so it follows its own rule: the whole value becomes `[removed]` only when it holds a share link.
+Otherwise the words stay as written, even a link with a query string such as a maps link a client texts in,
+since that isn't a carrier media address or a share link.
 
 `payload_sha256` is the SHA-256 of the bytes as received, before anything was removed, and `redacted` lists the
 JSON path of each value removed, such as `data.payload.media[0].url`, or `[]` when nothing was. Because of the

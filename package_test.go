@@ -46,7 +46,7 @@ func TestManifestShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ID != "texting-telnyx" || Version != "1.0.0" {
+	if ID != "texting-telnyx" || Version != "1.1.0" {
 		t.Errorf("constants: %s %s", ID, Version)
 	}
 	if m.ID != ID || m.Name != "Telnyx texting" || m.Version != Version ||

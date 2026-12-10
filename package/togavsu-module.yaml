@@ -1,7 +1,7 @@
 # Telnyx texting: carries the texting module's texts through Telnyx (docs/SPEC.md section 10).
 id: texting-telnyx
 name: Telnyx texting
-version: "1.0.0"
+version: "1.1.0"
 author: Chariton Media
 homepage: https://github.com/CharitonMedia/togavsu-texting-telnyx
 license: Same as Togavsu

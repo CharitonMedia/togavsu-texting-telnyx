@@ -246,7 +246,7 @@ func TestCarrierRecordOnSendAndStatus(t *testing.T) {
 func TestCarrierRecordRedactsShareLink(t *testing.T) {
 	k := installed(t, "")
 	k.stopWorker()
-	share := "https://firm.example/files/share/" + uuid.NewString() + "?token=" + uuid.NewString()
+	share := testShareLink()
 	sent, r := k.call("send", "", map[string]any{"provider_number_id": firmNumID, "to_e164": averyNumber, "body": "The notice", "media": []string{share}})
 	if !sent.OK {
 		t.Fatalf("send: %s", r.Body)
@@ -256,13 +256,13 @@ func TestCarrierRecordRedactsShareLink(t *testing.T) {
 		t.Fatalf("send carrier_record: %v", sent.Result)
 	}
 	answers := k.fake.SendAnswers()
-	if len(answers) != 1 || !bytes.Contains(answers[0], []byte("files/share/")) {
+	if len(answers) != 1 || !bytes.Contains(answers[0], []byte("/share/f/")) {
 		t.Fatal("the fake's answer doesn't repeat the share link")
 	}
 	if paths := recordHash(t, rec, answers[0]); len(paths) != 1 || paths[0] != "data.media[0].url" {
 		t.Fatalf("send redacted: %q", paths)
 	}
-	if strings.Contains(string(recordPayload(t, rec)), "files/share/") || rec["signature_verified"] != false {
+	if strings.Contains(string(recordPayload(t, rec)), "/share/f/") || rec["signature_verified"] != false {
 		t.Fatalf("send record: %s", recordPayload(t, rec))
 	}
 	final, err := k.fake.Status(telnyx.EventFinalized, sent.Result["provider_message_id"].(string), "delivered", "0.0100", "USD")
@@ -271,7 +271,7 @@ func TestCarrierRecordRedactsShareLink(t *testing.T) {
 	}
 	k.want(k.postSigned(final), http.StatusOK)
 	stored := storedRecordPayloads(t, k)
-	if len(stored) != 1 || strings.Contains(stored[0], "files/share/") || !strings.Contains(stored[0], `"url":"[removed]"`) {
+	if len(stored) != 1 || strings.Contains(stored[0], "/share/f/") || !strings.Contains(stored[0], `"url":"[removed]"`) {
 		t.Fatalf("the stored carrier record isn't redacted: %q", stored)
 	}
 	k.process()
@@ -284,12 +284,20 @@ func TestCarrierRecordRedactsShareLink(t *testing.T) {
 	if paths := recordHash(t, srec, final.Body); len(paths) != 1 || paths[0] != "data.payload.media[0].url" {
 		t.Fatalf("status redacted: %q", paths)
 	}
-	if strings.Contains(string(recordPayload(t, srec)), "files/share/") || srec["signature_verified"] != true || srec["source"] != "webhook" {
+	if strings.Contains(string(recordPayload(t, srec)), "/share/f/") || srec["signature_verified"] != true || srec["source"] != "webhook" {
 		t.Fatalf("status record: %v", srec)
 	}
 	if strings.Contains(r.Body, share) || strings.Contains(k.cons.Raw(), share) || strings.Contains(k.logs.String(), share) || len(k.scan(share)) != 0 {
 		t.Fatal("the share link got out")
 	}
+}
+
+// testShareLink is a CORE-44 file share link in its real shape: the firm's host,
+// /share/f/ and a base64url token of 32 bytes in the path, with no query string
+// (core internal/core/file_share.go).
+func testShareLink() string {
+	token := sha256.Sum256([]byte(uuid.NewString()))
+	return "https://firm.example/share/f/" + base64.RawURLEncoding.EncodeToString(token[:])
 }
 
 // storedRecordPayloads decodes the payload of every record waiting in
