@@ -308,8 +308,9 @@ func TestMODTEL04NoAPIKeyAnywhere(t *testing.T) {
 }
 
 // The setup tab and its numbers page open in the core's frame for an admin, carry
-// no forms and only links that work, and are refused to everyone else. Each has a
-// JSON endpoint.
+// no forms but the setup bar's and Customize forms (which post only to the module's
+// layout handler) and only links that work, and are refused to everyone else. Each has
+// a JSON endpoint.
 func TestSetupPagesAdminOnly(t *testing.T) {
 	k := installed(t, "")
 	k.stopWorker()
@@ -319,8 +320,14 @@ func TestSetupPagesAdminOnly(t *testing.T) {
 			t.Errorf("setup page lacks %q", want)
 		}
 	}
-	if strings.Contains(tab.Body, "<form") || strings.Contains(tab.Body, "javascript:") {
-		t.Error("the setup page has a form or a script link")
+	if strings.Contains(tab.Body, "javascript:") {
+		t.Error("the setup page has a script link")
+	}
+	forms := regexp.MustCompile(`<form[^>]*>`).FindAllString(tab.Body, -1)
+	for _, f := range forms {
+		if !strings.Contains(f, `action="`+textingtelnyx.Prefix+`/layout/`) {
+			t.Errorf("the setup page has a form other than the layout controls: %s", f)
+		}
 	}
 	links := regexp.MustCompile(`href="(/m/texting-telnyx/[^"]+)"`).FindAllStringSubmatch(tab.Body, -1)
 	if len(links) == 0 {

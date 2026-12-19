@@ -16,6 +16,9 @@ type pageData struct {
 	CSRF    string
 	Viewer  viewer
 	Data    any
+	// L is the screen's layout (layouts.go); Panel is the panel being drawn.
+	L     screen
+	Panel string
 }
 
 type route struct {
@@ -49,6 +52,11 @@ var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
 	"link": func(ctx, p string) string {
 		return Prefix + p + "?" + url.Values{"context": {ctx}}.Encode()
 	},
+	"panel": func(d pageData, id string) pageData {
+		d.Panel = id
+		return d
+	},
+	"coreCSS": func() string { return modulekit.CoreStylesheet },
 }).ParseFS(pagesFS, "pages/*.html"))
 
 func (s *Server) render(w http.ResponseWriter, status int, name string, data any) {
@@ -69,7 +77,9 @@ func (s *Server) page(r *http.Request, v viewer, title string, data any) pageDat
 }
 
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, v viewer) {
-	s.render(w, http.StatusOK, "setup", s.page(r, v, "Telnyx setup", s.setupData(r.Context())))
+	d := s.page(r, v, "Telnyx setup", s.setupData(r.Context()))
+	d.L = s.screen(r, pageSetup)
+	s.render(w, http.StatusOK, "setup", d)
 }
 
 func (s *Server) numbersPage(w http.ResponseWriter, r *http.Request, v viewer) {

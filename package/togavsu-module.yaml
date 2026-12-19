@@ -52,6 +52,14 @@ sidebar:
     section: communications
     icon: message
     order: 330
+layout_pages:
+  - id: setup
+    title: Telnyx setup
+    panels:
+      - id: webhook
+        title: Inbound webhook
+      - id: settings
+        title: Settings
 help:
   heading: Telnyx texting
   pages:
@@ -70,6 +78,8 @@ help:
         2. In Togavsu, open Admin, Modules, Telnyx texting, Settings. Enter the API key, the messaging profile id and the webhook public key from the Telnyx portal (Account settings, Keys and credentials, Public key).
         3. In the messaging profile, set the inbound webhook URL to your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The setup tab shows the path.
         4. Open the setup tab and check that your numbers show under Numbers.
+
+        The setup tab can be arranged with **Customize**: move its panels up or down, move them to the side column, hide them, or save the setup under a name.
 
         Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. A copy is deleted once the texting module confirms it saved the picture, or after the number of days in **Days to keep webhooks and picture copies** (default 30) if it never does.
 
