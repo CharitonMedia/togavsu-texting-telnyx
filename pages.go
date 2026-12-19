@@ -26,6 +26,11 @@ type route struct {
 	Path    string
 	Summary string
 	Admin   bool
+	// OpID and Body, when set, make the route a module tool for agents: openapi.json
+	// lists its operationId, the context token header as its security, its JSON body
+	// and an Idempotency-Key header (layoutapi.go).
+	OpID    string
+	Body    map[string]any
 	h       func(http.ResponseWriter, *http.Request, viewer)
 	handler http.HandlerFunc
 }
@@ -40,6 +45,9 @@ func (s *Server) routes() []route {
 	rs = append(rs, s.layoutRoutes()...)
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
+		if rs[i].OpID != "" {
+			rs[i].handler = s.needsCore(rs[i].handler)
+		}
 	}
 	rs = append(rs,
 		route{Method: "GET", Path: "/api/openapi.json", Summary: "This document", handler: s.openapi},
@@ -79,7 +87,7 @@ func (s *Server) page(r *http.Request, v viewer, title string, data any) pageDat
 
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, v viewer) {
 	d := s.page(r, v, "Telnyx setup", s.setupData(r.Context()))
-	d.L = s.screen(r, pageSetup)
+	d.L = s.screen(r, v, pageSetup)
 	s.render(w, http.StatusOK, "setup", d)
 }
 

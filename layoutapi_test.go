@@ -36,30 +36,46 @@ func (loopbackOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type coreCall struct {
-	Method, Path, Body, Auth, Context string
+	Method, Path, Body, Auth, Context, Idem string
 }
 
-// layoutCore is a fake core: it verifies every context token as a staff member and
-// answers layout calls with status and answer.
+// String is a call without its credentials, for test failures.
+func (c coreCall) String() string { return c.Method + " " + c.Path + " " + c.Body }
+
+// layoutCore is a fake core: it verifies every context token as role (an admin unless
+// a test says otherwise), or answers the check with verifyStatus, and answers layout
+// calls with status and answer. verified counts the context checks.
 type layoutCore struct {
 	*httptest.Server
-	mu     sync.Mutex
-	calls  []coreCall
-	status int
-	answer string
+	mu           sync.Mutex
+	calls        []coreCall
+	verified     int
+	status       int
+	answer       string
+	role         string
+	verifyStatus int
 }
 
 func newLayoutCore(t *testing.T) *layoutCore {
 	t.Helper()
-	c := &layoutCore{status: http.StatusOK, answer: `{"page":"m.texting-telnyx.setup","panels":[{"id":"list","column":"main"}]}`}
+	c := &layoutCore{status: http.StatusOK, answer: `{"page":"m.texting-telnyx.setup","panels":[{"id":"list","column":"main"}]}`, role: "admin"}
 	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/context-tokens/verify") {
-			_, _ = io.WriteString(w, `{"viewer_user_id":"user-1","roles":["admin"]}`)
+			c.mu.Lock()
+			c.verified++
+			role, vs := c.role, c.verifyStatus
+			c.mu.Unlock()
+			if vs != 0 {
+				w.WriteHeader(vs)
+				_, _ = io.WriteString(w, `{"code":"refused","detail":"Refused for this test."}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"viewer_user_id":"user-1","roles":["`+role+`"]}`)
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
-		c.calls = append(c.calls, coreCall{r.Method, r.URL.Path, string(raw), r.Header.Get("Authorization"), r.Header.Get(contextHeader)})
+		c.calls = append(c.calls, coreCall{r.Method, r.URL.Path, string(raw), r.Header.Get("Authorization"), r.Header.Get(contextHeader), r.Header.Get("Idempotency-Key")})
 		status, answer := c.status, c.answer
 		c.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -130,11 +146,14 @@ func TestLayoutAgentEndpoints(t *testing.T) {
 		}
 		calls := core.take()
 		if len(calls) != 1 {
-			t.Fatalf("%s %s: core calls %+v", c.method, c.path, calls)
+			t.Fatalf("%s %s: %d core calls %v", c.method, c.path, len(calls), calls)
 		}
 		got := calls[0]
-		if got.Method != c.coreMethod || got.Path != c.corePath || got.Auth != "Bearer "+modTok || got.Context != ctxTok {
-			t.Fatalf("%s %s: core got %+v", c.method, c.path, got)
+		if got.Method != c.coreMethod || got.Path != c.corePath {
+			t.Fatalf("%s %s: core got %v", c.method, c.path, got)
+		}
+		if got.Auth != "Bearer "+modTok || got.Context != ctxTok {
+			t.Fatalf("%s %s: the core didn't get the module token and the viewer's context", c.method, c.path)
 		}
 		if c.in != "" || got.Body != "" {
 			var want, have any
@@ -170,6 +189,10 @@ func TestLayoutAgentEndpoints(t *testing.T) {
 		{http.StatusForbidden, "forbidden", http.StatusForbidden, "forbidden"},
 		{http.StatusNotFound, "not_found", http.StatusNotFound, "not_found"},
 		{http.StatusConflict, "layout_limit", http.StatusConflict, "layout_limit"},
+		{http.StatusConflict, "conflict", http.StatusConflict, "conflict"},
+		{http.StatusConflict, "idempotency_conflict", http.StatusConflict, "idempotency_conflict"},
+		{http.StatusForbidden, "scope_denied", http.StatusForbidden, "scope_denied"},
+		{http.StatusInternalServerError, "internal", http.StatusBadGateway, "internal"},
 	} {
 		core.answerWith(c.status, `{"code":"`+c.code+`","message":"Refused for this test."}`)
 		rec := layoutDo(h, "POST", "/api/layouts/setup/setups", ctxTok, `{"name":"Full"}`)
@@ -190,7 +213,7 @@ func TestLayoutAgentEndpoints(t *testing.T) {
 		t.Fatalf("unknown op: %d %s", rec.Code, rec.Body)
 	}
 	if calls := core.take(); len(calls) != 0 {
-		t.Fatalf("refused requests reached the core: %+v", calls)
+		t.Fatalf("refused requests reached the core: %v", calls)
 	}
 
 	// The openapi document lists every layout endpoint.
@@ -205,7 +228,7 @@ func TestLayoutAgentEndpoints(t *testing.T) {
 		"/api/layouts/{page}/setups": "post", "/api/layouts/{page}/setups/{setup_id}/apply": "post", "/api/layouts/{page}/setups/{setup_id}/default": "post",
 		"/api/layouts/{page}/setups/{setup_id}/rename": "post", "/api/layouts/{page}/setups/{setup_id}/overwrite": "post",
 		"/api/layouts/{page}/setups/{setup_id}": "delete", "/api/layouts/{page}/reset": "post", "/api/layouts/{page}/role-layout": "post"} {
-		if _, ok := doc.Paths[Prefix+path][method]; !ok {
+		if _, ok := doc.Paths[path][method]; !ok {
 			t.Errorf("openapi lacks %s %s", method, path)
 		}
 	}
@@ -220,7 +243,7 @@ func TestLayoutAgentEndpointsWithoutToken(t *testing.T) {
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"core_unavailable"`) {
 		t.Fatalf("no token: %d %s", rec.Code, rec.Body)
 	}
-	if calls := core.take(); len(calls) != 0 {
-		t.Fatalf("called the core without a token: %+v", calls)
+	if calls := core.take(); len(calls) != 0 || core.verified != 0 {
+		t.Fatalf("called the core without a token: %d checks, %d calls", core.verified, len(calls))
 	}
 }

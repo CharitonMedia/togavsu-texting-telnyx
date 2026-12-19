@@ -116,7 +116,7 @@ help:
         - POST `/m/texting-telnyx/api/layouts/setup/setups` saves a setup; `setups/{setup_id}/apply`, `default`, `rename` and `overwrite` change one; DELETE `setups/{setup_id}` deletes it.
         - POST `/m/texting-telnyx/api/layouts/setup/reset` and `role-layout` work like the Reset and Set starting layout buttons.
 
-        Each layout answer is the tab's arrangement after the change.
+        Each layout answer is the tab's arrangement after the change, or `{"acknowledged": true}` when Togavsu only confirms it. Send the context token in the X-Togavsu-Context-Token header or the context query. Send an Idempotency-Key header on a change and a retry makes it once. A setup name already in use, or a page with no room for another setup, answers 409.
 
         The texting module reaches this module through the sms.provider.v1 contract: numbers, send, media and media_filed.
 settings:

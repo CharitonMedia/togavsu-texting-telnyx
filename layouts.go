@@ -1,6 +1,7 @@
 package textingtelnyx
 
 import (
+	"context"
 	"html/template"
 	"net/http"
 	"sync"
@@ -17,8 +18,12 @@ import (
 // The manifest declares layouts:read and layouts:write; the core needs both to answer
 // the arrangement.
 //
-// When the core can't answer (an older core, a lost connection), the screen draws its
-// panels in the manifest's order with no setup bar.
+// When the core can't answer (an older core, a lost connection, or no answer within
+// layoutWait), the screen draws its panels in the manifest's order with no setup bar.
+//
+// One viewer token per request: the tab, its layout read and the layout forms all use
+// the admin token the guard verified (the context query, else the header). A form that
+// posts another context is refused, and like the tab, the forms are for admins only.
 
 // pageSetup is the Telnyx setup tab's layout page id, as package/togavsu-module.yaml
 // declares it.
@@ -32,10 +37,22 @@ func (s *Server) layoutClient() modulekit.LayoutClient {
 	return modulekit.LayoutClient{Core: s.c.Core, Token: s.c.Token, Module: ID, HTTP: s.c.HTTP}
 }
 
-// layoutForms takes the setup bar's and Customize buttons' forms; the core checks the
-// context token they carry.
+// layoutForms takes the setup bar's and Customize buttons' forms. They are for admins
+// only, as the setup tab and its layout endpoints are; a form whose context isn't the
+// token the guard verified is refused. The kit then makes the change through the core
+// as that admin.
 func (s *Server) layoutForms(w http.ResponseWriter, r *http.Request) {
-	modulekit.LayoutFormHandler(s.layoutClient()).ServeHTTP(w, r)
+	s.guard(true, func(w http.ResponseWriter, r *http.Request, v viewer) {
+		if !declaredPage(r.PostFormValue("page")) {
+			s.fail(w, r, notFound())
+			return
+		}
+		if r.PostFormValue("context") != v.Token {
+			s.fail(w, r, &inputError{Status: http.StatusForbidden, Code: "forbidden", Msg: "This form is for someone else. Reload the page and try again."})
+			return
+		}
+		modulekit.LayoutFormHandler(s.layoutClient()).ServeHTTP(w, r)
+	})(w, r)
 }
 
 // screen is one screen's panels as the viewer arranged them.
@@ -48,8 +65,10 @@ type screen struct {
 // screen reads the viewer's arrangement of page. skip names panels this request has
 // nothing to draw in; they leave the view, so the Customize buttons move past only
 // panels the person can see.
-func (s *Server) screen(r *http.Request, page string, skip ...string) screen {
-	lv, err := modulekit.LayoutViewFor(r, s.layoutClient(), page, layoutAction)
+func (s *Server) screen(r *http.Request, v viewer, page string, skip ...string) screen {
+	lr, cancel := layoutRequest(r, v)
+	lv, err := modulekit.LayoutViewFor(lr, s.layoutClient(), page, layoutAction)
+	cancel()
 	live := err == nil
 	if !live {
 		lv = modulekit.LayoutView{Page: page, Arrangement: declaredArrangement(page)}
@@ -68,6 +87,18 @@ func (s *Server) screen(r *http.Request, page string, skip ...string) screen {
 		lv.Arrangement.Panels = keep
 	}
 	return screen{Page: page, v: lv, live: live}
+}
+
+// layoutRequest is r as the kit reads it for the layout: the verified viewer token in
+// the context query (a tab opened with the header alone has none there), and a context
+// that gives up after layoutWait. Only the layout read uses it.
+func layoutRequest(r *http.Request, v viewer) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(r.Context(), layoutWait)
+	lr := r.Clone(ctx)
+	q := lr.URL.Query()
+	q.Set(modulekit.ContextParam, v.Token)
+	lr.URL.RawQuery = q.Encode()
+	return lr, cancel
 }
 
 // Bar is the setup bar, or nothing when the core couldn't answer.

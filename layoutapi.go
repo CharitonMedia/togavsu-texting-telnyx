@@ -17,18 +17,37 @@ import (
 // tab itself, they need an admin's context token.
 
 // layoutRoutes are the layout endpoints, in the route table so openapi.json lists them.
+// Each has an operationId, takes the context token in its header and lists its body, so
+// the core lists it as a module tool for agents.
 func (s *Server) layoutRoutes() []route {
+	str := map[string]any{"type": "string"}
+	body := func(props map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": props}
+	}
+	empty := body(map[string]any{})
 	return []route{
-		{Method: "GET", Path: "/api/layouts/{page}", Summary: "Read the viewer's arrangement of a screen (page: setup)", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/panels/{panel}/{op}", Summary: "Change one panel of a screen (op: hide, show, up, down, side or main; past, the shown panel it moves past)", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/setups", Summary: "Save the viewer's arrangement of a screen as a setup (name, default)", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/apply", Summary: "Open a saved setup of a screen", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/default", Summary: "Make a saved setup the viewer's default for a screen and open it", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/rename", Summary: "Rename a saved setup of a screen (name)", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/overwrite", Summary: "Replace a saved setup with the viewer's arrangement of a screen", Admin: true, h: s.apiLayout},
-		{Method: "DELETE", Path: "/api/layouts/{page}/setups/{setup_id}", Summary: "Delete a saved setup of a screen", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/reset", Summary: "Open a Reset choice of a screen (setup_id; empty opens the viewer's default, else the standard layout)", Admin: true, h: s.apiLayout},
-		{Method: "POST", Path: "/api/layouts/{page}/role-layout", Summary: "Make the viewer's arrangement of a screen the starting layout for a role (role). Togavsu decides who may", Admin: true, h: s.apiLayout},
+		{Method: "GET", Path: "/api/layouts/{page}", Summary: "Read the viewer's arrangement of a screen (page: setup)", Admin: true, OpID: "layoutRead", h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/panels/{panel}/{op}", Summary: "Change one panel of a screen (op: hide, show, up, down, side or main; past, the shown panel it moves past)", Admin: true, OpID: "layoutPanel", Body: body(map[string]any{"past": str}), h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/setups", Summary: "Save the viewer's arrangement of a screen as a setup (name, default)", Admin: true, OpID: "layoutSaveSetup", Body: body(map[string]any{"name": str, "default": map[string]any{"type": "boolean"}}), h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/apply", Summary: "Open a saved setup of a screen", Admin: true, OpID: "layoutApplySetup", Body: empty, h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/default", Summary: "Make a saved setup the viewer's default for a screen and open it", Admin: true, OpID: "layoutDefaultSetup", Body: empty, h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/rename", Summary: "Rename a saved setup of a screen (name)", Admin: true, OpID: "layoutRenameSetup", Body: body(map[string]any{"name": str}), h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/setups/{setup_id}/overwrite", Summary: "Replace a saved setup with the viewer's arrangement of a screen", Admin: true, OpID: "layoutOverwriteSetup", Body: empty, h: s.apiLayout},
+		{Method: "DELETE", Path: "/api/layouts/{page}/setups/{setup_id}", Summary: "Delete a saved setup of a screen", Admin: true, OpID: "layoutDeleteSetup", h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/reset", Summary: "Open a Reset choice of a screen (setup_id; empty opens the viewer's default, else the standard layout)", Admin: true, OpID: "layoutReset", Body: body(map[string]any{"setup_id": str}), h: s.apiLayout},
+		{Method: "POST", Path: "/api/layouts/{page}/role-layout", Summary: "Make the viewer's arrangement of a screen the starting layout for a role (role). Togavsu decides who may", Admin: true, OpID: "layoutRoleLayout", Body: body(map[string]any{"role": str}), h: s.apiLayout},
+	}
+}
+
+// needsCore answers that the core can't be reached, without calling it, when the
+// module has no core address or token: the layout endpoints can do nothing without both.
+func (s *Server) needsCore(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.c.Core == "" || s.c.Token == "" {
+			s.fail(w, r, &inputError{Status: http.StatusBadGateway, Code: "core_unavailable", Msg: coreUnavailable})
+			return
+		}
+		h(w, r)
 	}
 }
 
@@ -42,10 +61,6 @@ func (s *Server) apiLayout(w http.ResponseWriter, r *http.Request, v viewer) {
 	page := r.PathValue("page")
 	if !declaredPage(page) {
 		s.fail(w, r, notFound())
-		return
-	}
-	if s.c.Core == "" || s.c.Token == "" {
-		s.fail(w, r, &inputError{Status: http.StatusBadGateway, Code: "core_unavailable", Msg: coreUnavailable})
 		return
 	}
 	var in struct {
@@ -63,7 +78,7 @@ func (s *Server) apiLayout(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	var raw bytes.Buffer
 	lc := s.layoutClient()
-	lc.HTTP = &http.Client{Transport: keepBody{base: s.c.HTTP, into: &raw}}
+	lc.HTTP = &http.Client{Transport: keepBody{base: s.c.HTTP, into: &raw, key: r.Header.Get("Idempotency-Key")}}
 	ctx, tok, setup := r.Context(), v.Token, modulekit.ID(r.PathValue("setup_id"))
 	var err error
 	switch r.Pattern {
@@ -124,25 +139,37 @@ func layoutError(err error, answer []byte) error {
 		return &inputError{Status: http.StatusNotFound, Code: "not_found", Msg: msg}
 	case "layout_limit":
 		return &inputError{Status: http.StatusConflict, Code: "layout_limit", Msg: msg}
+	case "conflict", "idempotency_conflict":
+		// conflict: a setup of that name is already saved.
+		return &inputError{Status: http.StatusConflict, Code: code, Msg: msg}
+	case "scope_denied":
+		return &inputError{Status: http.StatusForbidden, Code: "scope_denied", Msg: msg}
 	case "unauthenticated", "unauthorized":
 		return errNoViewer
-	case "":
+	case "", "core_unavailable":
 		return &inputError{Status: http.StatusBadGateway, Code: "core_unavailable", Msg: coreUnavailable}
 	default:
 		return &inputError{Status: http.StatusBadGateway, Code: code, Msg: msg}
 	}
 }
 
-// keepBody keeps a copy of the core's answer, so the endpoint can pass it on as sent.
+// keepBody keeps a copy of the core's answer, so the endpoint can pass it on as sent,
+// and passes the caller's Idempotency-Key on to the core, so a retried change is made
+// once.
 type keepBody struct {
 	base *http.Client
 	into *bytes.Buffer
+	key  string
 }
 
 func (k keepBody) RoundTrip(req *http.Request) (*http.Response, error) {
 	rt := http.DefaultTransport
 	if k.base != nil && k.base.Transport != nil {
 		rt = k.base.Transport
+	}
+	if k.key != "" && req.Method != http.MethodGet {
+		req = req.Clone(req.Context())
+		req.Header.Set("Idempotency-Key", k.key)
 	}
 	res, err := rt.RoundTrip(req)
 	if err != nil {

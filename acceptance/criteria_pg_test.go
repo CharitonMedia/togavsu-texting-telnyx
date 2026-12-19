@@ -364,7 +364,10 @@ func TestSetupPagesAdminOnly(t *testing.T) {
 		t.Fatalf("numbers JSON: %s", api.Body)
 	}
 	doc := k.want(k.Admin.Raw("GET", textingtelnyx.Prefix+"/api/openapi.json", nil, "X-Togavsu-Context-Token", token), http.StatusOK)
-	for _, p := range []string{"/m/texting-telnyx/api/setup", "/m/texting-telnyx/api/numbers"} {
+	if !strings.Contains(doc.Body, `"url":"/m/texting-telnyx"`) {
+		t.Errorf("openapi lacks the module's server address")
+	}
+	for _, p := range []string{`"/api/setup"`, `"/api/numbers"`} {
 		if !strings.Contains(doc.Body, p) {
 			t.Errorf("openapi lacks %s", p)
 		}
