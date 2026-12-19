@@ -3,6 +3,7 @@ package acceptance
 import (
 	"encoding/json"
 	"html"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/CharitonMedia/togavsu/pkg/modulekit"
+	"github.com/CharitonMedia/togavsu/pkg/modulekit/coretest"
 
 	textingtelnyx "github.com/CharitonMedia/togavsu-texting-telnyx"
 )
@@ -41,27 +43,27 @@ func drawnPanels(body string) string {
 func TestSetupTabArranges(t *testing.T) {
 	k := installed(t, "")
 	page := modulekit.LayoutPageID(textingtelnyx.ID, "setup")
-	if r := k.want(k.Admin.Do(http.MethodGet, "/api/v1/layout-pages?limit=200", nil), http.StatusOK); !strings.Contains(r.Body, `"id":"`+page+`"`) {
-		t.Fatalf("setup page is not listed: %s", r.Body)
+	if r := k.quiet(k.Admin.Do(http.MethodGet, "/api/v1/layout-pages?limit=200", nil), http.StatusOK); !strings.Contains(r.Body, `"id":"`+page+`"`) {
+		t.Fatal("setup page is not listed")
 	}
 	tok := k.ContextFor("admin", textingtelnyx.ID, "")
 	open := func(query string) string {
 		t.Helper()
-		return k.want(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/setup?context="+url.QueryEscape(tok)+query, nil), http.StatusOK).Body
+		return k.quiet(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/setup?context="+url.QueryEscape(tok)+query, nil), http.StatusOK).Body
 	}
 	body := open("")
 	if got := drawnPanels(body); got != "webhook settings|" || !strings.Contains(body, `class="page-setups"`) || !strings.Contains(body, "Showing Standard layout") {
-		t.Fatalf("standard setup tab: %q %s", got, body)
+		t.Fatalf("standard setup tab: %q, setup bar %v, standard named %v", got, strings.Contains(body, `class="page-setups"`), strings.Contains(body, "Showing Standard layout"))
 	}
 	body = open("&edit=1")
 	if !strings.Contains(body, `aria-label="Hide: Inbound webhook"`) {
-		t.Fatalf("customize buttons missing: %s", body)
+		t.Fatalf("customize buttons missing: panels %q, missing control %q", drawnPanels(body), "Hide: Inbound webhook")
 	}
 	post := func(form url.Values) {
 		t.Helper()
 		back, csrf := backField.FindStringSubmatch(body), csrfField.FindStringSubmatch(body)
 		if back == nil || csrf == nil {
-			t.Fatalf("no back or csrf field: %s", body)
+			t.Fatalf("panels %q: back field %v, csrf field %v", drawnPanels(body), back != nil, csrf != nil)
 		}
 		form.Set("context", tok)
 		form.Set("page", "setup")
@@ -71,7 +73,7 @@ func TestSetupTabArranges(t *testing.T) {
 		r := k.Admin.Raw(http.MethodPost, textingtelnyx.Prefix+"/layout/panel", []byte(form.Encode()),
 			"Content-Type", "application/x-www-form-urlencoded", "X-CSRF-Token", html.UnescapeString(csrf[1]))
 		if r.Code != http.StatusSeeOther || !strings.HasPrefix(r.Loc, textingtelnyx.Prefix+"/setup?") {
-			t.Fatalf("layout form: %d %s %s", r.Code, r.Loc, r.Body)
+			t.Fatalf("layout form: %d, back to %s", r.Code, sansQuery(r.Loc))
 		}
 	}
 	post(url.Values{"panel": {"settings"}, "op": {"up"}, "past": {"webhook"}})
@@ -84,26 +86,26 @@ func TestSetupTabArranges(t *testing.T) {
 		t.Fatalf("after hide: %q", got)
 	}
 	if r := k.Admin.Must(http.StatusOK, http.MethodGet, "/api/v1/me/layout?page="+page, nil); !strings.Contains(r.Body, `"widget_id":"webhook"`) || !strings.Contains(r.Body, `"hidden":true`) {
-		t.Fatalf("agent read: %s", r.Body)
+		t.Fatalf("agent read: webhook listed %v, hidden %v", strings.Contains(r.Body, `"widget_id":"webhook"`), strings.Contains(r.Body, `"hidden":true`))
 	}
 	// Agents do the same through the module's layout endpoints, as the admin the context
 	// token names (the manifest's layouts:read and layouts:write).
 	api := textingtelnyx.Prefix + "/api/layouts/setup"
-	if r := k.want(k.Admin.Do(http.MethodGet, api+"?context="+url.QueryEscape(tok), nil), http.StatusOK); !strings.Contains(r.Body, `"page":"`+page+`"`) || !strings.Contains(r.Body, `"hidden":true`) {
-		t.Fatalf("agent endpoint read: %s", r.Body)
+	if r := k.quiet(k.Admin.Do(http.MethodGet, api+"?context="+url.QueryEscape(tok), nil), http.StatusOK); !strings.Contains(r.Body, `"page":"`+page+`"`) || !strings.Contains(r.Body, `"hidden":true`) {
+		t.Fatalf("agent endpoint read: page %v, hidden %v", strings.Contains(r.Body, `"page":"`+page+`"`), strings.Contains(r.Body, `"hidden":true`))
 	}
 	csrf := html.UnescapeString(csrfField.FindStringSubmatch(body)[1])
 	if r := k.Admin.Raw(http.MethodPost, api+"/panels/webhook/show?context="+url.QueryEscape(tok), []byte(`{}`), "Content-Type", "application/json", "X-CSRF-Token", csrf); r.Code != http.StatusOK || !strings.Contains(r.Body, `"panels"`) {
-		t.Fatalf("agent endpoint show: %d %s", r.Code, r.Body)
+		t.Fatalf("agent endpoint show: %d, panels listed %v", r.Code, strings.Contains(r.Body, `"panels"`))
 	}
 	if got := drawnPanels(open("")); got != "settings|webhook" {
 		t.Fatalf("after agent show: %q", got)
 	}
-	k.want(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/api/layouts/nowhere?context="+url.QueryEscape(tok), nil), http.StatusNotFound)
+	k.quiet(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/api/layouts/nowhere?context="+url.QueryEscape(tok), nil), http.StatusNotFound)
 
 	// With the context header alone (no context in the address) the tab reads the same
 	// arrangement, with the setup bar.
-	r := k.want(k.Admin.Raw(http.MethodGet, textingtelnyx.Prefix+"/setup?edit=1", nil, "X-Togavsu-Context-Token", tok), http.StatusOK)
+	r := k.quiet(k.Admin.Raw(http.MethodGet, textingtelnyx.Prefix+"/setup?edit=1", nil, "X-Togavsu-Context-Token", tok), http.StatusOK)
 	if got := drawnPanels(r.Body); got != "settings|webhook" || !strings.Contains(r.Body, "page-setups") || !strings.Contains(r.Body, "Messaging profile id") {
 		t.Fatalf("header-only tab: %q", got)
 	}
@@ -176,7 +178,7 @@ func TestAgentArrangesTheSetupTab(t *testing.T) {
 		t.Helper()
 		r := agent.Do(method, api+path, body, "X-Togavsu-Context-Token", tok)
 		if r.Code != want {
-			t.Fatalf("%s %s: %d %s", method, path, r.Code, r.Body)
+			t.Fatalf("%s %s: %d, code %q", method, path, r.Code, errCode(r.Body))
 		}
 		var a arrangement
 		if want == http.StatusOK {
@@ -207,7 +209,7 @@ func TestAgentArrangesTheSetupTab(t *testing.T) {
 	want := saved.order()
 	// The same name again is a 409 conflict, in this module's error shape.
 	if r := agent.Do(http.MethodPost, api+"/setups", map[string]any{"name": "Keys first"}, "X-Togavsu-Context-Token", tok); r.Code != http.StatusConflict || !strings.Contains(r.Body, `"code":"conflict"`) {
-		t.Fatalf("duplicate name: %d %s", r.Code, r.Body)
+		t.Fatalf("duplicate name: %d, code %q", r.Code, errCode(r.Body))
 	}
 
 	// Reset to the standard layout, then Reset with no choice opens exactly the default.
@@ -225,7 +227,7 @@ func TestAgentArrangesTheSetupTab(t *testing.T) {
 		call(http.MethodPost, "/setups", map[string]any{"name": "Extra " + strconv.Itoa(i)}, http.StatusOK)
 	}
 	if r := agent.Do(http.MethodPost, api+"/setups", map[string]any{"name": "One too many"}, "X-Togavsu-Context-Token", tok); r.Code != http.StatusConflict || !strings.Contains(r.Body, `"code":"layout_limit"`) {
-		t.Fatalf("past the limit: %d %s", r.Code, r.Body)
+		t.Fatalf("past the limit: %d, code %q", r.Code, errCode(r.Body))
 	}
 
 	// The admin's arrangement becomes the attorney role's starting layout: the attorney,
@@ -242,7 +244,7 @@ func TestAgentArrangesTheSetupTab(t *testing.T) {
 		} `json:"widgets"`
 	}
 	if err := json.Unmarshal([]byte(r.Body), &working); err != nil || len(working.Widgets) != 2 {
-		t.Fatalf("attorney layout: %s", r.Body)
+		t.Fatalf("attorney layout: %d widgets", len(working.Widgets))
 	}
 	first := working.Widgets[0]
 	for _, w := range working.Widgets {
@@ -251,6 +253,121 @@ func TestAgentArrangesTheSetupTab(t *testing.T) {
 		}
 	}
 	if first.ID != "settings" {
-		t.Fatalf("the attorney doesn't start from the role layout: %s", r.Body)
+		t.Fatalf("the attorney doesn't start from the role layout: first panel %s", first.ID)
 	}
+}
+
+// quiet is want without the answer's body in the failure message: pages and answers can
+// hold context tokens and CSRF values.
+func (k *kit) quiet(r coretest.Resp, code int) coretest.Resp {
+	k.t.Helper()
+	if r.Code != code {
+		k.t.Fatalf("status %d, want %d", r.Code, code)
+	}
+	return r
+}
+
+// sansQuery is a path with its query (and the context token in it) left out.
+func sansQuery(p string) string {
+	path, _, _ := strings.Cut(p, "?")
+	return path
+}
+
+// errCode is the code of an error answer in this module's error shape, or "".
+func errCode(body string) string {
+	var e struct {
+		Code  string `json:"code"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &e) != nil {
+		return ""
+	}
+	if e.Code != "" {
+		return e.Code
+	}
+	return e.Error.Code
+}
+
+// The setup tab links the core stylesheet and follows the device's mode: its root says
+// data-mode="device", so the core's cards, notices, Customize hint and buttons sit on
+// colors the module's text reads well on, in light and dark mode alike. The colors come
+// from the real core's stylesheet and the module's.
+func TestSetupTabReadableInBothModes(t *testing.T) {
+	k := installed(t, "")
+	tok := k.ContextFor("admin", textingtelnyx.ID, "")
+	body := k.quiet(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/setup?edit=1&context="+url.QueryEscape(tok), nil), http.StatusOK).Body
+	if !strings.Contains(body, `<html lang="en" data-mode="device">`) || !strings.Contains(body, modulekit.CoreStylesheet) {
+		t.Fatalf("setup tab root: device mode %v, core stylesheet %v", strings.Contains(body, `data-mode="device"`), strings.Contains(body, modulekit.CoreStylesheet))
+	}
+	for _, class := range []string{`class="card panel"`, `class="customize-hint"`, `class="page-setups"`} {
+		if !strings.Contains(body, class) {
+			t.Fatalf("setup tab in Customize has no %s", class)
+		}
+	}
+	coreCSS := k.quiet(k.Admin.Do(http.MethodGet, modulekit.CoreStylesheet, nil), http.StatusOK).Body
+	modCSS := k.quiet(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/static/style.css?context="+url.QueryEscape(tok), nil), http.StatusOK).Body
+	find := func(css, pattern string) string {
+		t.Helper()
+		m := regexp.MustCompile(pattern).FindStringSubmatch(css)
+		if m == nil {
+			t.Fatalf("stylesheet has no match for %s", pattern)
+		}
+		return m[1]
+	}
+	const hex = `(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b`
+	// Core cards and buttons set no text color of their own, so the module's text color is
+	// what shows on them.
+	if card := find(coreCSS, `(\.card\{[^}]*\})`); strings.Contains(card, ";color:") || strings.Contains(card, "{color:") {
+		t.Fatalf("the core's card sets its text color: %s", card)
+	}
+	light := map[string]string{
+		"card":           find(coreCSS, `:root\{[^}]*--surface:`+hex),
+		"notice":         find(coreCSS, `\.notice\{background:`+hex),
+		"customize hint": find(coreCSS, `\.customize-hint\{background:`+hex),
+	}
+	dark := map[string]string{
+		"card":           find(coreCSS, `:root\[data-mode=device\]\{--surface:`+hex),
+		"notice":         find(modCSS, `:root\[data-mode=device\] \.notice \{ background: `+hex),
+		"customize hint": find(modCSS, `:root\[data-mode=device\] \.customize-hint \{ background: `+hex),
+	}
+	lightText := find(modCSS, `^:root \{ --fg: `+hex)
+	darkText := find(modCSS, `prefers-color-scheme: dark\) \{ :root \{ --fg: `+hex)
+	for mode, set := range map[string]map[string]string{"light": light, "dark": dark} {
+		text := lightText
+		if mode == "dark" {
+			text = darkText
+		}
+		for what, bg := range set {
+			if c := contrast(text, bg); c < 4.5 {
+				t.Fatalf("%s mode %s: text %s on %s is %.2f:1", mode, what, text, bg, c)
+			}
+		}
+	}
+}
+
+// contrast is the WCAG contrast ratio of two #rgb or #rrggbb colors.
+func contrast(a, b string) float64 {
+	la, lb := luminance(a), luminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func luminance(hex string) float64 {
+	digits := strings.TrimPrefix(hex, "#")
+	if len(digits) == 3 {
+		digits = string([]byte{digits[0], digits[0], digits[1], digits[1], digits[2], digits[2]})
+	}
+	v, _ := strconv.ParseUint(digits, 16, 32)
+	ch := func(shift uint) float64 {
+		c := float64((v>>shift)&0xff) / 255
+		if c <= 0.03928 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	return 0.2126*ch(16) + 0.7152*ch(8) + 0.0722*ch(0)
 }

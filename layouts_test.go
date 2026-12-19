@@ -154,6 +154,25 @@ func TestScreenFallsBackWhenTheCoreStalls(t *testing.T) {
 	}
 }
 
+// A core that answers with no panels, or none the manifest declares, can't leave the tab
+// blank: it draws in the manifest's order with no setup bar.
+func TestScreenFallsBackOnAnEmptyArrangement(t *testing.T) {
+	for _, answer := range []string{
+		`{"page":"m.texting-telnyx.setup","panels":[],"setups":[]}`,
+		`{"page":"m.texting-telnyx.setup","panels":[{"id":"elsewhere","column":"main"}],"setups":[]}`,
+		`{}`,
+	} {
+		core := newLayoutCore(t)
+		core.answerWith(http.StatusOK, answer)
+		s := New(Config{Core: core.URL, Token: layoutFakeToken(t), HTTP: &http.Client{Transport: loopbackOnly{}}})
+		tok := layoutFakeToken(t)
+		sc := s.screen(httptest.NewRequest("GET", "/setup?edit=1&context="+tok, nil), viewer{Token: tok}, pageSetup)
+		if sc.live || sc.Bar() != "" || panelIDs(sc, false) != "webhook settings" {
+			t.Fatalf("answer %s: live %v, main %q", answer, sc.live, panelIDs(sc, false))
+		}
+	}
+}
+
 // With every main panel hidden, a side panel still draws in the side column.
 func TestSidePanelsStayInTheSideColumn(t *testing.T) {
 	core := newLayoutCore(t)

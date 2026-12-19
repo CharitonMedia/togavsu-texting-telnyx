@@ -69,7 +69,9 @@ func (s *Server) screen(r *http.Request, v viewer, page string, skip ...string) 
 	lr, cancel := layoutRequest(r, v)
 	lv, err := modulekit.LayoutViewFor(lr, s.layoutClient(), page, layoutAction)
 	cancel()
-	live := err == nil
+	// An answer that names none of the page's panels (an older or mismatched core) would
+	// leave the tab blank; it gets the manifest's order, as a failed read does.
+	live := err == nil && namesDeclaredPanel(lv.Arrangement, page)
 	if !live {
 		lv = modulekit.LayoutView{Page: page, Arrangement: declaredArrangement(page)}
 	}
@@ -153,6 +155,21 @@ func declaredPage(page string) bool {
 
 // declaredArrangement is page's panels as the manifest declares them: the standard
 // layout, with no saved setups.
+// namesDeclaredPanel says whether the core's arrangement holds at least one panel the
+// manifest declares for page.
+func namesDeclaredPanel(a modulekit.LayoutArrangement, page string) bool {
+	declared := map[string]bool{}
+	for _, p := range declaredArrangement(page).Panels {
+		declared[p.ID] = true
+	}
+	for _, p := range a.Panels {
+		if declared[p.ID] {
+			return true
+		}
+	}
+	return false
+}
+
 func declaredArrangement(page string) modulekit.LayoutArrangement {
 	declaredOnce.Do(func() {
 		declaredPages = map[string]modulekit.LayoutPage{}
