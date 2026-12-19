@@ -12,8 +12,10 @@ import (
 // (layout_pages); the core keeps each person's arrangement of it and their saved setups,
 // and the tab draws its panels in that order with the setup bar and Customize buttons
 // (pages/setup.html "grid"). A layout never changes what a person may see. Agents read
-// and write the same arrangement through the core's
-// /api/v1/me/layout?page=m.texting-telnyx.setup.
+// and write the same arrangement through this module's /m/texting-telnyx/api/layouts/{page}
+// endpoints (layoutapi.go) or the core's /api/v1/me/layout?page=m.texting-telnyx.setup.
+// The manifest declares layouts:read and layouts:write; the core needs both to answer
+// the arrangement.
 //
 // When the core can't answer (an older core, a lost connection), the screen draws its
 // panels in the manifest's order with no setup bar.
@@ -52,7 +54,6 @@ func (s *Server) screen(r *http.Request, page string, skip ...string) screen {
 	if !live {
 		lv = modulekit.LayoutView{Page: page, Arrangement: declaredArrangement(page)}
 	}
-	lv.CSRF = r.Header.Get(modulekit.FrameSessionCSRFHeader)
 	if len(skip) > zero {
 		drop := map[string]bool{}
 		for _, id := range skip {
@@ -111,6 +112,13 @@ var (
 	declaredOnce  sync.Once
 	declaredPages map[string]modulekit.LayoutPage
 )
+
+// declaredPage reports whether the manifest declares page under layout_pages.
+func declaredPage(page string) bool {
+	declaredArrangement(page)
+	_, ok := declaredPages[page]
+	return ok
+}
 
 // declaredArrangement is page's panels as the manifest declares them: the standard
 // layout, with no saved setups.

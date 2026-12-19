@@ -83,6 +83,21 @@ func TestSetupTabArranges(t *testing.T) {
 	if r := k.Admin.Must(http.StatusOK, http.MethodGet, "/api/v1/me/layout?page="+page, nil); !strings.Contains(r.Body, `"widget_id":"webhook"`) || !strings.Contains(r.Body, `"hidden":true`) {
 		t.Fatalf("agent read: %s", r.Body)
 	}
+	// Agents do the same through the module's layout endpoints, as the admin the context
+	// token names (the manifest's layouts:read and layouts:write).
+	api := textingtelnyx.Prefix + "/api/layouts/setup"
+	if r := k.want(k.Admin.Do(http.MethodGet, api+"?context="+url.QueryEscape(tok), nil), http.StatusOK); !strings.Contains(r.Body, `"page":"`+page+`"`) || !strings.Contains(r.Body, `"hidden":true`) {
+		t.Fatalf("agent endpoint read: %s", r.Body)
+	}
+	csrf := html.UnescapeString(csrfField.FindStringSubmatch(body)[1])
+	if r := k.Admin.Raw(http.MethodPost, api+"/panels/webhook/show?context="+url.QueryEscape(tok), []byte(`{}`), "Content-Type", "application/json", "X-CSRF-Token", csrf); r.Code != http.StatusOK || !strings.Contains(r.Body, `"panels"`) {
+		t.Fatalf("agent endpoint show: %d %s", r.Code, r.Body)
+	}
+	if got := drawnPanels(open("")); got != "settings|webhook" {
+		t.Fatalf("after agent show: %q", got)
+	}
+	k.want(k.Admin.Do(http.MethodGet, textingtelnyx.Prefix+"/api/layouts/nowhere?context="+url.QueryEscape(tok), nil), http.StatusNotFound)
+
 	// With no context token in the address the core can't be asked: the standard order,
 	// no setup bar, and the tab still shows its settings.
 	r := k.want(k.Admin.Raw(http.MethodGet, textingtelnyx.Prefix+"/setup?edit=1", nil, "X-Togavsu-Context-Token", tok), http.StatusOK)

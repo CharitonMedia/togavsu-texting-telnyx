@@ -37,6 +37,7 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/api/setup", Summary: "Settings (the API key shows only whether it's saved), help text and the inbound webhook path", Admin: true, h: s.setupAPI},
 		{Method: "GET", Path: "/api/numbers", Summary: "The messaging profile's numbers from Telnyx", Admin: true, h: s.numbersAPI},
 	}
+	rs = append(rs, s.layoutRoutes()...)
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
 	}
