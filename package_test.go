@@ -63,7 +63,9 @@ func TestManifestShape(t *testing.T) {
 	for _, p := range m.Permissions {
 		scopes = append(scopes, p.Scope)
 	}
-	if got := strings.Join(scopes, " "); got != "contracts:provide files:read settings:read" {
+	// layouts:read and layouts:write let the setup tab draw and save each person's
+	// arrangement (core PRD 8.6).
+	if got := strings.Join(scopes, " "); got != "contracts:provide files:read settings:read layouts:read layouts:write" {
 		t.Errorf("scopes: %s", got)
 	}
 	if len(m.InboundWebhooks) != 1 || m.InboundWebhooks[0].Path != "/hooks/telnyx" || HookPath != "/hooks/texting-telnyx/"+m.InboundWebhooks[0].ID {
