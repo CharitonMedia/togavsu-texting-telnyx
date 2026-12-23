@@ -16,6 +16,9 @@ type pageData struct {
 	CSRF    string
 	Viewer  viewer
 	Data    any
+	// L is the screen's layout (layouts.go); Panel is the panel being drawn.
+	L     screen
+	Panel string
 }
 
 type route struct {
@@ -23,6 +26,11 @@ type route struct {
 	Path    string
 	Summary string
 	Admin   bool
+	// OpID and Body, when set, make the route a module tool for agents: openapi.json
+	// lists its operationId, the context token header as its security, its JSON body
+	// and an Idempotency-Key header (layoutapi.go).
+	OpID    string
+	Body    map[string]any
 	h       func(http.ResponseWriter, *http.Request, viewer)
 	handler http.HandlerFunc
 }
@@ -34,8 +42,12 @@ func (s *Server) routes() []route {
 		{Method: "GET", Path: "/api/setup", Summary: "Settings (the API key shows only whether it's saved), help text and the inbound webhook path", Admin: true, h: s.setupAPI},
 		{Method: "GET", Path: "/api/numbers", Summary: "The messaging profile's numbers from Telnyx", Admin: true, h: s.numbersAPI},
 	}
+	rs = append(rs, s.layoutRoutes()...)
 	for i := range rs {
 		rs[i].handler = s.guard(rs[i].Admin, rs[i].h)
+		if rs[i].OpID != "" {
+			rs[i].handler = s.needsCore(rs[i].handler)
+		}
 	}
 	rs = append(rs,
 		route{Method: "GET", Path: "/api/openapi.json", Summary: "This document", handler: s.openapi},
@@ -49,6 +61,11 @@ var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
 	"link": func(ctx, p string) string {
 		return Prefix + p + "?" + url.Values{"context": {ctx}}.Encode()
 	},
+	"panel": func(d pageData, id string) pageData {
+		d.Panel = id
+		return d
+	},
+	"coreCSS": func() string { return modulekit.CoreStylesheet },
 }).ParseFS(pagesFS, "pages/*.html"))
 
 func (s *Server) render(w http.ResponseWriter, status int, name string, data any) {
@@ -69,7 +86,9 @@ func (s *Server) page(r *http.Request, v viewer, title string, data any) pageDat
 }
 
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, v viewer) {
-	s.render(w, http.StatusOK, "setup", s.page(r, v, "Telnyx setup", s.setupData(r.Context())))
+	d := s.page(r, v, "Telnyx setup", s.setupData(r.Context()))
+	d.L = s.screen(r, v, pageSetup)
+	s.render(w, http.StatusOK, "setup", d)
 }
 
 func (s *Server) numbersPage(w http.ResponseWriter, r *http.Request, v viewer) {

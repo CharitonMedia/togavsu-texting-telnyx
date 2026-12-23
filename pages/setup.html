@@ -10,6 +10,24 @@
 <main>
 {{end}}
 
+{{define "screenhead"}}<!doctype html>
+<html lang="en" data-mode="device">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}}</title>
+<link rel="stylesheet" href="{{coreCSS}}">
+<link rel="stylesheet" href="{{prefix}}/static/style.css">
+</head>
+<body>
+<main>
+{{end}}
+
+{{define "grid"}}{{.L.Bar}}<div class="matter-grid{{if not .L.HasSide}} one{{end}}">{{range $side := .L.Sides}}<div class="{{if $side}}matter-side{{else}}matter-main{{end}}">
+{{range $.L.Column $side}}<section class="card panel" id="panel-{{.ID}}" data-panel="{{.ID}}"><div class="panel-head"><h2>{{.Title}}</h2>{{$.L.Buttons .ID}}</div>
+{{template "setup-panel" (panel $ .ID)}}</section>
+{{end}}</div>{{end}}</div>{{.L.HiddenPanels}}{{end}}
+
 {{define "foot"}}</main>
 </body>
 </html>
@@ -24,21 +42,17 @@
 {{if .Context}}<p><a href="{{link .Context "/setup"}}">Back to Telnyx setup</a></p>{{end}}
 {{template "foot"}}{{end}}
 
-{{define "setup"}}{{template "head" .Title}}
+{{define "setup"}}{{template "screenhead" .Title}}
 <h1>{{.Title}}</h1>
 <p><a href="{{link .Context "/numbers"}}">See the messaging profile's numbers</a></p>
 {{if .Data.Problem}}<p class="problem">{{.Data.Problem}}</p>{{end}}
+{{template "grid" .}}
+{{template "foot"}}{{end}}
 
-<section>
-<h2>Inbound webhook</h2>
-<p class="note">{{.Data.WebhookHelp}}</p>
+{{define "setup-panel"}}{{if eq .Panel "webhook"}}<p class="note">{{.Data.WebhookHelp}}</p>
 <p><code>{{.Data.WebhookPath}}</code></p>
 <p class="note">For example, if people open Togavsu at https://togavsu.example.com, the webhook URL is https://togavsu.example.com{{.Data.WebhookPath}}.</p>
-</section>
-
-<section>
-<h2>Settings</h2>
-<p class="note">{{.Data.WhereToEdit}}</p>
+{{else if eq .Panel "settings"}}<p class="note">{{.Data.WhereToEdit}}</p>
 <table>
 <thead><tr><th>Setting</th><th>Now</th><th>What it's for</th></tr></thead>
 <tbody>
@@ -49,8 +63,7 @@
 </tr>
 {{end}}</tbody>
 </table>
-</section>
-{{template "foot"}}{{end}}
+{{end}}{{end}}
 
 {{define "numbers"}}{{template "head" .Title}}
 <h1>{{.Title}}</h1>

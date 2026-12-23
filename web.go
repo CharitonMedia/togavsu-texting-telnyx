@@ -80,7 +80,13 @@ func (s *Server) viewer(r *http.Request) (viewer, error) {
 		MatterID *string  `json:"matter_id"`
 	}
 	if err := s.call(r.Context(), http.MethodPost, "/api/v1/modules/"+ID+"/context-tokens/verify", tok, nil, &out); err != nil {
-		return viewer{}, errNoViewer
+		// Only the core's refusal of the token means "sign in"; a core that can't be
+		// reached or answers 5xx is "can't reach the core" (502), so the caller tries again.
+		var ce *coreError
+		if errors.As(err, &ce) && ce.Status < http.StatusInternalServerError {
+			return viewer{}, errNoViewer
+		}
+		return viewer{}, fmt.Errorf("texting-telnyx: context check: %w", err)
 	}
 	v := viewer{UserID: out.UserID, Roles: out.Roles, Token: tok}
 	if out.MatterID != nil {

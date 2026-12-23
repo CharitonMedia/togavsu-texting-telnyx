@@ -25,6 +25,10 @@ permissions:
     reason: Read core files the texting module shares when it sends a picture or file.
   - scope: settings:read
     reason: Read the Telnyx API key, messaging profile id, webhook public key and the core's contract size limit.
+  - scope: layouts:read
+    reason: Show each person's arrangement of the Telnyx setup tab.
+  - scope: layouts:write
+    reason: Save each person's changes to how the Telnyx setup tab is arranged.
 inbound_webhooks:
   - id: telnyx
     path: /hooks/telnyx
@@ -52,6 +56,14 @@ sidebar:
     section: communications
     icon: message
     order: 330
+layout_pages:
+  - id: setup
+    title: Telnyx setup
+    panels:
+      - id: webhook
+        title: Inbound webhook
+      - id: settings
+        title: Settings
 help:
   heading: Telnyx texting
   pages:
@@ -70,6 +82,8 @@ help:
         2. In Togavsu, open Admin, Modules, Telnyx texting, Settings. Enter the API key, the messaging profile id and the webhook public key from the Telnyx portal (Account settings, Keys and credentials, Public key).
         3. In the messaging profile, set the inbound webhook URL to your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The setup tab shows the path.
         4. Open the setup tab and check that your numbers show under Numbers.
+
+        The setup tab can be arranged with **Customize**: move its panels up or down, move them to the side column, hide them, or save the setup under a name.
 
         Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. A copy is deleted once the texting module confirms it saved the picture, or after the number of days in **Days to keep webhooks and picture copies** (default 30) if it never does.
 
@@ -97,6 +111,12 @@ help:
 
         - GET `/m/texting-telnyx/api/setup`: the settings (the API key shows only whether it's saved), help text and the inbound webhook path.
         - GET `/m/texting-telnyx/api/numbers`: the messaging profile's numbers from Telnyx.
+        - GET `/m/texting-telnyx/api/layouts/setup`: how the person arranged the setup tab.
+        - POST `/m/texting-telnyx/api/layouts/setup/panels/{panel}/{op}`: move or hide one panel (op is hide, show, up, down, side or main).
+        - POST `/m/texting-telnyx/api/layouts/setup/setups` saves a setup; `setups/{setup_id}/apply`, `default`, `rename` and `overwrite` change one; DELETE `setups/{setup_id}` deletes it.
+        - POST `/m/texting-telnyx/api/layouts/setup/reset` and `role-layout` work like the Reset and Set starting layout buttons.
+
+        Each layout answer is the tab's arrangement after the change, or `{"acknowledged": true}` when Togavsu only confirms it. Send the context token in the X-Togavsu-Context-Token header or the context query. Send an Idempotency-Key header on a change and a retry makes it once. A setup name already in use, or a page with no room for another setup, answers 409.
 
         The texting module reaches this module through the sms.provider.v1 contract: numbers, send, media and media_filed.
 settings:

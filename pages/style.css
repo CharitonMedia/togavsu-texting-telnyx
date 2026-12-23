@@ -14,3 +14,16 @@ code { font-size: .9em; }
 ul { padding-left: 1.2rem; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; vertical-align: top; padding: .35rem .5rem; border-bottom: 1px solid var(--line); }
+/* The setup tab links the core stylesheet (data-mode="device" on its root), so the core's
+   cards, buttons, setup bar and menus follow the device's light or dark mode. The core
+   gives notices and the Customize hint fixed light backgrounds, so they get dark ones
+   here; buttons on the module's accent and danger text get colors readable in both. */
+.button.primary, button.primary { color: #fff; }
+button.danger { color: #a4262c; }
+@media (prefers-color-scheme: dark) {
+  :root[data-mode=device] .notice { background: #1e3324; color: var(--fg); }
+  :root[data-mode=device] .customize-hint { background: #3a3220; color: var(--fg); }
+  :root[data-mode=device] .button.primary, :root[data-mode=device] button.primary { color: #000; }
+  :root[data-mode=device] button.danger { color: #ff8a80; }
+  .problem { color: #ff8a80; }
+}

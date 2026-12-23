@@ -34,6 +34,12 @@ var (
 	// in-memory public key makes the module read the key from the core again. It
 	// caps settings reads under forged webhooks; it limits no operation.
 	webhookKeyRecheck = time.Duration(ten) * second
+
+	// layoutWait is the longest the setup tab waits for the core to answer the viewer's
+	// arrangement. Past it the tab draws its panels in the manifest's order with no setup
+	// bar, so a core that takes the call and never answers can't hold the tab open. It
+	// bounds only the layout read, never the tab's data reads.
+	layoutWait = time.Duration(three) * second
 )
 
 // numbersPageSize is Telnyx's largest page[size] for listing a profile's numbers.
