@@ -22,7 +22,7 @@ import (
 const ID = "texting-telnyx"
 
 // Version is the module version from the manifest.
-const Version = "1.1.1"
+const Version = "1.1.2"
 
 // Prefix is where the core serves the module's pages.
 const Prefix = "/m/" + ID
