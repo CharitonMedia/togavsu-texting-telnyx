@@ -43,11 +43,11 @@ batch 3 PRD and wins over every other source on what it states.
 The batch 2 provider module layout (see CharitonMedia/togavsu-phone-zoom): go.mod, cmd/texting-telnyx/ with
 serve and package subcommands, package/togavsu-module.yaml, package/pending.yaml, package/migrations/, pages/,
 internal/telnyx (Telnyx's webhook signature and message shapes), internal/faketelnyx (the Telnyx fake every
-test uses), an acceptance/ suite on coretest, and a Dockerfile on a distroless runtime. Author Chariton Media,
-version 1.0.0. CI runs gofmt, go vet, go test -race -timeout 0 against Postgres 17, togavsu-module check
--installable -strict package and a docker build. Extra CI steps go in scripts/ci/extra.sh, which CI runs when it
-exists. You can't change .forgejo/, AGENTS.md or docs/SPEC.md; propose a change in the PR body under "Proposed
-change".
+test uses), an acceptance/ suite on coretest, and a Dockerfile that builds on Ubuntu 26.04 and ships a `scratch`
+image. Author Chariton Media, version 1.0.0. CI runs gofmt, go vet, go test -race -timeout 0 against Postgres 17,
+togavsu-module check -installable -strict package and a docker build. Extra CI steps go in scripts/ci/extra.sh,
+which CI runs when it exists. You can't change .forgejo/, AGENTS.md or docs/SPEC.md; propose a change in the PR
+body under "Proposed change".
 
 ## Done
 

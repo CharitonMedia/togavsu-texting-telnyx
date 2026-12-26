@@ -31,14 +31,17 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /out/texting-telnyx ./cmd/texting-telnyx
-# The empty /tmp the final image carries, open to every user with the sticky bit set.
-RUN mkdir /out/tmp && chmod 1777 /out/tmp
+# Everything the final image holds, laid out as its root, so one COPY carries each
+# file and directory with its mode: /tmp is empty, open to every user, sticky bit set.
+RUN set -eu; \
+    mkdir -p /rootfs/etc/ssl/certs /rootfs/usr/share /rootfs/tmp; \
+    chmod 1777 /rootfs/tmp; \
+    cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt; \
+    cp -a /usr/share/zoneinfo /rootfs/usr/share/zoneinfo; \
+    cp /out/texting-telnyx /rootfs/texting-telnyx
 
 FROM scratch
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
-COPY --from=build /out/tmp /tmp
-COPY --from=build /out/texting-telnyx /texting-telnyx
+COPY --from=build /rootfs/ /
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/texting-telnyx", "serve"]
