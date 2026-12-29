@@ -69,39 +69,79 @@ help:
   pages:
     - id: overview
       title: Telnyx texting
-      keywords: [telnyx, texting, sms, mms, text message, 10dlc, webhook]
+      keywords: [telnyx, texting, sms, mms, text message, 10dlc, webhook, texts not coming in, texts not sending, telnyx setup, messaging profile, business texting registration, telnyx error, picture too large, text refused]
       covers: [/modules/texting-telnyx/tabs/setup]
       body: |
-        Sends and receives the texting module's texts through Telnyx. The texting module picks which installed provider sends; texts that clients send to a Telnyx number always come in.
+        ### What Telnyx texting does
+        Telnyx is a phone company that carries the firm's texts. This module lets [Texting](/modules/texting/tabs/inbox) send and receive through it. You read and write texts in Texting, not here.
 
-        **Where it is:** sidebar, Communications, **Telnyx texting**. Only admins can open it.
+        Telnyx texting is under Communications in the sidebar, and it opens the **Telnyx setup** tab. Only admins can open it. The tab shows the address Telnyx sends texts to and whether each setting is saved. An admin can move or hide its panels with **Customize**.
 
-        **Setting it up:**
+        ### Set up Telnyx texting
+        This is for admins. You also need the firm's Telnyx account.
 
         1. In Telnyx, make an API key and a messaging profile, and put your texting numbers on that profile.
-        2. In Togavsu, open Admin, Modules, Telnyx texting, Settings. Enter the API key, the messaging profile id and the webhook public key from the Telnyx portal (Account settings, Keys and credentials, Public key).
-        3. In the messaging profile, set the inbound webhook URL to your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The setup tab shows the path.
-        4. Open the setup tab and check that your numbers show under Numbers.
+        2. In Togavsu, open [Administrative > Modules and marketplace](/admin?tab=modules) and find the Telnyx texting card. Enter the API key, the messaging profile id, and the public key, and save.
+        3. In the messaging profile, set the inbound webhook URL to your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`.
+        4. On the same Togavsu page, find Module service contracts and click Link for Texting and Telnyx.
+        5. Open [Telnyx setup](/modules/texting-telnyx/tabs/setup) and click **See the messaging profile's numbers**. Your numbers should be listed.
+        6. On the Texting admin tab, read the numbers in and turn texting on.
 
-        The setup tab can be arranged with **Customize**: move its panels up or down, move them to the side column, hide them, or save the setup under a name.
+        ### Texts from clients aren't coming in through Telnyx
+        Have the client text again while you check these:
 
-        Telnyx signs every webhook. A webhook with a bad signature, or one more than 5 minutes old, is refused and nothing is kept. Pictures clients send are copied into the module as soon as the webhook comes in, because Telnyx's links expire. A copy is deleted once the texting module confirms it saved the picture, or after the number of days in **Days to keep webhooks and picture copies** (default 30) if it never does.
+        - In Telnyx, the messaging profile's inbound webhook URL is your Togavsu web address followed by `/hooks/texting-telnyx/telnyx`. The [Telnyx setup](/modules/texting-telnyx/tabs/setup) tab shows that path.
+        - **Telnyx webhook public key** says **Saved** or shows a value on that tab. Togavsu refuses every text from Telnyx until the right key is there.
+        - The number is on the messaging profile. Click **See the messaging profile's numbers** to check.
+        - Telnyx texting is still linked to Texting on [Administrative > Modules and marketplace](/admin?tab=modules).
 
-        If a webhook can't be passed on to the texting module, the module tries again at each pass, up to 5,760 tries (a day at the default interval). Then it stops, writes the reason in its log and deletes the webhook after the same number of days.
+        Also look under the Triage filter in Texting. The text may be there, waiting for a matter.
 
-        If Telnyx refuses a text because the number isn't registered for business texting (10DLC), the texting module shows that in plain words. Nothing is sent again on its own. Finish the registration in Telnyx, then send the text again.
+        ### Why Telnyx refused a text
+        The reason shows under the text in Texting.
+
+        - "Telnyx hasn't approved texting for this number yet": finish the number's 10DLC business texting registration in Telnyx, then send the text again. It isn't sent by itself.
+        - "Telnyx takes pictures and files up to 1 MB in all on one text": send a smaller file, or share it through the client portal.
+        - "Telnyx refused the API key": an admin makes a new key in Telnyx and saves it on the module's card.
+        - "That number isn't on the Telnyx messaging profile": add the number to the profile in Telnyx.
+        - "Telnyx is limiting how fast texts go out" or "Telnyx can't be reached right now": wait a minute and send again.
+
+        ### A text through Telnyx may have been sent twice, or not at all
+        "Telnyx may have taken this text, but its answer didn't come back" means the connection dropped at the wrong moment. Don't send it again right away. Look at the text's status in the conversation in [Texting](/modules/texting/tabs/inbox), because Telnyx often reports it a little later. If nothing changes, ask the client whether it came. Then send it again only if it didn't.
+
+        ### How Telnyx texting protects and stores incoming texts
+        Telnyx signs each message it sends to Togavsu. One with a bad signature, or one more than 5 minutes old, is refused and nothing is kept, so nobody can fake a text from a client this way. If good texts are refused, check that the server's clock is right.
+
+        Pictures are copied as soon as they arrive, because Telnyx's links expire. The copy here is deleted once Texting has saved the picture. If Texting can't be reached, the module keeps trying for about a day. After that it stops and writes the reason in its log.
     - id: settings
       title: Telnyx settings
-      keywords: [telnyx, api key, messaging profile, public key, settings]
+      keywords: [telnyx, api key, messaging profile, public key, settings, telnyx settings, messaging profile id, webhook key, change api key, not set, picture copies, inbox interval, where to enter telnyx key]
       covers: [/modules/texting-telnyx/tabs/setup]
       body: |
-        - **Telnyx API key:** the key the module sends texts and lists numbers with. It's kept sealed in the core and never shown again.
-        - **Messaging profile id:** the Telnyx messaging profile your texting numbers are on. Every text goes out with it.
-        - **Telnyx webhook public key:** the public key from the Telnyx portal. The module checks every webhook's signature with it.
-        - **How often to work the inbox, in seconds:** default 15. The module also works the inbox right after each webhook comes in.
-        - **Days to keep webhooks and picture copies:** default 30.
+        ### Change the Telnyx texting settings
+        An admin changes these on the Telnyx texting card on [Administrative > Modules and marketplace](/admin?tab=modules). The [Telnyx setup](/modules/texting-telnyx/tabs/setup) tab shows what's saved, but you can't edit it there.
 
-        An admin changes these in Admin, Modules, Telnyx texting, Settings.
+        - **Telnyx API key:** the key the module sends texts and lists numbers with. It's kept sealed and never shown again.
+        - **Messaging profile id:** the Telnyx messaging profile your texting numbers are on. Every text goes out with it.
+        - **Telnyx webhook public key:** the module checks every incoming text's signature with it. In Telnyx, it's under Account settings, Keys and credentials, Public key.
+        - **How often to work the inbox, in seconds:** starts at 15. The module also works the inbox right after each text comes in.
+        - **Days to keep webhooks and picture copies:** starts at 30. Texting keeps its own copies.
+
+        ### Replace the Telnyx API key
+        Do this when a key was shared by mistake, or when Texting says Telnyx refused it.
+
+        1. In Telnyx, make a new API key.
+        2. On [Administrative > Modules and marketplace](/admin?tab=modules), find the Telnyx texting card, paste the key into **Telnyx API key**, and save.
+        3. Open [Telnyx setup](/modules/texting-telnyx/tabs/setup) and click **See the messaging profile's numbers**. If the numbers show, the key works.
+        4. Delete the old key in Telnyx.
+
+        ### The Telnyx numbers page is empty or shows an error
+        You get to it with **See the messaging profile's numbers** on the [Telnyx setup](/modules/texting-telnyx/tabs/setup) tab.
+
+        - "The messaging profile has no numbers yet": in Telnyx, assign your texting numbers to the messaging profile, then reload the page.
+        - "Telnyx texting isn't set up yet": the API key or the messaging profile id isn't saved.
+        - "Telnyx refused the API key": the key is wrong or was deleted. Save a new one.
+        - "Telnyx can't find the messaging profile": the **Messaging profile id** is wrong. Copy it again from Telnyx.
     - id: agents
       title: Agent endpoints
       keywords: [api, agent, openapi, telnyx]
